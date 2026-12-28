@@ -55,7 +55,7 @@ label{display:block;margin:14px 0 5px}
   <div class="dim" style="margin-top:12px">填 Windows 的登录密码，不是 PIN。本应用不会保存密码。<span id="ver"></span></div>
 </form></div>
 <div id="desk" hidden>
-  <div id="bar"><button id="cad">Ctrl+Alt+Del</button><button id="win">Win 键</button><button id="cb">剪贴板</button><button id="kb">键盘</button><button id="fs">全屏</button><button id="auto" title="窗口大小变化后，自动按新尺寸调整 Windows 的分辨率"></button><button id="off">断开</button><span id="st" role="status">连接中…</span></div>
+  <div id="bar"><button id="cad">Ctrl+Alt+Del</button><button id="win">Win 键</button><button id="cb">剪贴板</button><button id="kb">键盘</button><button id="fs">全屏</button><button id="auto" title="窗口大小变化后，自动按新尺寸调整 Windows 的分辨率"></button><button id="how" title="全屏时怎样显示工具栏，点一下切换"></button><button id="off">断开</button><span id="st" role="status">连接中…</span></div>
   <button id="tab" aria-label="显示工具栏">▼</button><div id="note" role="status" hidden></div>
   <div id="screen" tabindex="0" aria-label="远程桌面画面"></div>
   <div id="clip" hidden><label for="ct" style="margin:0">剪贴板文字</label><textarea id="ct" placeholder="在这里粘贴文字，点「发送」后，到远程电脑里按 Ctrl+V"></textarea>
@@ -132,10 +132,19 @@ async function setFull(on){
   showFull(true);
 }
 document.addEventListener("fullscreenchange",()=>{if(!document.fullscreenElement&&isFull())showFull(false)});
-// in full screen only this button shows or hides the toolbar; the mouse position never does
+// full screen: the small button always works; showing the toolbar when the mouse rests at the top is the user's choice
+let hover=pref("bar","click")==="hover",barT=0;
 const bar=on=>{document.body.style.setProperty("--barh",$("bar").offsetHeight+"px");document.body.classList.toggle("bar",on);
   const n=on?"收起工具栏":"显示工具栏";$("tab").textContent=on?"▲":"▼";$("tab").setAttribute("aria-label",n);$("tab").setAttribute("aria-expanded",on)};
-$("tab").onclick=()=>{bar(!document.body.classList.contains("bar"));$("screen").focus()};
+$("tab").onclick=()=>{clearTimeout(barT);barT=0;bar(!document.body.classList.contains("bar"));$("screen").focus()};
+const howText=()=>{$("how").textContent="工具栏："+(hover?"移到顶部显示":"点按钮显示")};howText();
+$("how").onclick=()=>{hover=!hover;setPref("bar",hover?"hover":"click");clearTimeout(barT);barT=0;howText();$("screen").focus()};
+window.addEventListener("mousemove",e=>{
+  if(!hover||!isFull()||matchMedia("(pointer:coarse)").matches)return;
+  const open=document.body.classList.contains("bar"),next=open?e.clientY>70:e.clientY<=2&&!e.buttons;
+  if(!next){clearTimeout(barT);barT=0}
+  else if(!barT)barT=setTimeout(()=>{barT=0;if(hover&&isFull())bar(!open)},open?500:350);   // a quick pass along the edge does nothing
+},true);
 
 // ---------------------------------------------------------------- follow the window
 let timer=0;

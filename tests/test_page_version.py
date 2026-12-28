@@ -53,10 +53,11 @@ class PageVersion(unittest.TestCase):
         self.assertIn('const PAGE="%s"' % server.VERSION, h)
         self.assertNotIn("__VERSION__", h)
 
-    def test_mouse_position_never_opens_the_toolbar(self):
+    def test_mouse_opens_the_toolbar_only_when_chosen(self):
         h = urllib.request.urlopen(self.base + "/rdp.html", timeout=5).read().decode()
-        self.assertNotIn("clientY", h)
-        self.assertNotIn(".bar:hover", h)
+        self.assertIn('hover=pref("bar","click")==="hover"', h)  # off unless the user picks it
+        self.assertEqual(h.count('addEventListener("mousemove"'), 1)
+        self.assertIn("if(!hover||!isFull()", h)
 
     def test_old_pages_are_told_to_refresh(self):
         for page in ({}, {"page": "1.2.0"}):

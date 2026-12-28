@@ -27,7 +27,7 @@ from core import sriov, cpuset, create, devices, host, memuse, monitor, pinning,
 import uuid as uuidlib  # noqa: E402
 import xml.etree.ElementTree as ET  # noqa: E402
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 MAX_BODY = 256 * 1024
 log = logging.getLogger("vmtune")
 
