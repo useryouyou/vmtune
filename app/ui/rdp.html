@@ -28,6 +28,15 @@ label{display:block;margin:14px 0 5px}
 #st{margin-left:auto;color:#94a3b8;font-size:13px;white-space:nowrap;padding-left:10px}
 #screen{flex:1;min-height:0;position:relative;overflow:hidden;touch-action:none;outline:none}
 #screen>div{position:absolute!important}
+#login label.ck{display:flex;gap:9px;align-items:center;margin-top:16px;cursor:pointer}
+#login .ck input{width:18px;height:18px;margin:0;flex:none;accent-color:#4f6bf6}
+#tab{display:none}
+.full #bar{position:absolute;top:0;left:0;right:0;z-index:8;transform:translateY(-100%);visibility:hidden;transition:transform .15s,visibility .15s;box-shadow:0 8px 24px #0008}
+.full.bar #bar{transform:none;visibility:visible}
+.full #tab{display:block;position:absolute;z-index:7;top:0;left:50%;transform:translateX(-50%);width:64px;height:18px;padding:0;border-top:0;border-radius:0 0 10px 10px;opacity:.35;font-size:11px;line-height:1}
+.full #tab:hover{opacity:.9}.full.bar #tab{display:none}
+#note{position:absolute;z-index:6;left:50%;bottom:24px;transform:translateX(-50%);background:#111827e6;border:1px solid #374151;border-radius:10px;padding:8px 14px;font-size:13px;pointer-events:none;max-width:calc(100% - 24px)}
+@media (prefers-reduced-motion:reduce){.full #bar{transition:none}}
 #clip{position:absolute;z-index:9;top:46px;left:10px;width:min(360px,calc(100% - 20px));background:#111827;border:1px solid #374151;border-radius:12px;padding:12px;box-shadow:0 12px 40px #0009}
 #clip textarea{width:100%;height:110px;resize:vertical;background:#0b1220;color:#f1f5f9;border:1px solid #374151;border-radius:8px;padding:8px;margin:8px 0;font-size:16px}
 #clip .r{display:flex;gap:8px;justify-content:flex-end}
@@ -39,13 +48,15 @@ label{display:block;margin:14px 0 5px}
   <h1 id="ttl">远程桌面</h1><div class="dim" id="sub">用 Windows 账号登录</div>
   <label for="user">Windows 用户名</label><input id="user" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required>
   <label for="pw">密码</label><input id="pw" name="password" type="password" autocomplete="current-password" required>
+  <label class="ck"><input type="checkbox" id="fs0">连接后全屏</label>
   <div id="err" role="alert" hidden></div>
   <button class="pri" id="go">连接</button>
   <div class="warn">连接后，正在使用的 Moonlight 或其他远程桌面会断开。</div>
   <div class="dim" style="margin-top:12px">填 Windows 的登录密码，不是 PIN。本应用不会保存密码。</div>
 </form></div>
 <div id="desk" hidden>
-  <div id="bar"><button id="cad">Ctrl+Alt+Del</button><button id="win">Win 键</button><button id="cb">剪贴板</button><button id="kb">键盘</button><button id="fs">全屏</button><button id="off">断开</button><span id="st" role="status">连接中…</span></div>
+  <div id="bar"><button id="cad">Ctrl+Alt+Del</button><button id="win">Win 键</button><button id="cb">剪贴板</button><button id="kb">键盘</button><button id="fs">全屏</button><button id="auto" title="窗口大小变化后，自动按新尺寸调整 Windows 的分辨率"></button><button id="off">断开</button><span id="st" role="status">连接中…</span></div>
+  <button id="tab" aria-label="显示工具栏" title="显示工具栏">▼</button><div id="note" role="status" hidden></div>
   <div id="screen" tabindex="0" aria-label="远程桌面画面"></div>
   <div id="clip" hidden><label for="ct" style="margin:0">剪贴板文字</label><textarea id="ct" placeholder="在这里粘贴文字，点「发送」后，到远程电脑里按 Ctrl+V"></textarea>
     <div class="r"><button id="cclose">关闭</button><button class="pri" id="csend">发送</button></div></div>
@@ -57,6 +68,10 @@ label{display:block;margin:14px 0 5px}
 const $=i=>document.getElementById(i), uuid=new URLSearchParams(location.search).get("uuid")||"";
 const base=location.href.replace(/rdp\.html.*$/,""), KEY="vmtune.rdp.user."+uuid;
 let client=null, display=null, keyboard=null, live=false, lastErr=null, lastClip="";
+let cred=null, asked=null, moving=false;   // cred: only in this page's memory, and only while connected
+const pref=(k,d)=>{try{return localStorage.getItem("vmtune.rdp."+k)||d}catch(e){return d}}, setPref=(k,v)=>{try{localStorage.setItem("vmtune.rdp."+k,v)}catch(e){}};
+let auto=pref("auto","1")==="1";
+$("fs0").checked=pref("full","0")==="1";
 try{$("user").value=localStorage.getItem(KEY)||""}catch(e){}
 ($("user").value?$("pw"):$("user")).focus();
 
@@ -65,18 +80,19 @@ const REASON={
   0x0209:"这台电脑已在别处登录，这里已断开（比如打开了 Moonlight，或另一台设备连了远程桌面）",0x020A:"长时间没有操作，Windows 断开了连接",0x020B:"Windows 结束了这次远程桌面",
   0x0301:"用户名或密码不对。请填 Windows 登录密码，不是 PIN",0x0303:"Windows 不允许这个账号远程登录",0x0308:"网络太慢，连接已断开"};
 
-// The desktop size is chosen once, before connecting; later the picture is only scaled (see rdp_params).
+// The desktop size is chosen before connecting. guacd 1.6.0 can crash when it changes during a session
+// (see rdp_params), so a new size means connecting again; Windows keeps every program running.
 // Phones: a landscape desktop from the screen itself, so an open keyboard or the way the phone is held
 // does not matter. Computers: match the real pixels of the window.
 function want(){
   const L=Math.max(screen.width,screen.height),S=Math.min(screen.width,screen.height);
-  if(S<600)return {width:Math.min(1680,Math.max(1280,Math.round(720*L/Math.max(200,S-44)/2)*2)),height:720,dpi:96};
+  if(S<600)return {width:Math.min(1680,Math.max(1280,Math.round(720*L/Math.max(200,S-(isFull()?0:44))/2)*2)),height:720,dpi:96};
   const s=$("screen"),dpr=Math.min(window.devicePixelRatio||1,3);
   const w=s.clientWidth||innerWidth,h=s.clientHeight||(innerHeight-44);
   return {width:Math.max(640,Math.round(w*dpr/2)*2),height:Math.max(480,Math.round(h*dpr/2)*2),dpi:Math.round(96*dpr)};
 }
 // put an on-screen keyboard away and let the window settle before measuring
-async function settle(){if(document.activeElement)document.activeElement.blur();if(navigator.maxTouchPoints)await new Promise(r=>setTimeout(r,350))}
+async function settle(){if(document.activeElement)document.activeElement.blur();if(navigator.maxTouchPoints||isFull())await new Promise(r=>setTimeout(r,350))}
 function fit(){
   if(!display||!display.getWidth())return;
   const s=$("screen"),k=Math.min(s.clientWidth/display.getWidth(),s.clientHeight/display.getHeight());
@@ -84,29 +100,88 @@ function fit(){
   const el=display.getElement();
   el.style.left=Math.max(0,(s.clientWidth-display.getWidth()*k)/2)+"px";el.style.top=Math.max(0,(s.clientHeight-display.getHeight()*k)/2)+"px";
 }
-window.addEventListener("resize",fit);
+window.addEventListener("resize",()=>{fit();later()});
+
+// ---------------------------------------------------------------- full screen
+const isFull=()=>document.body.classList.contains("full");
+function showFull(on){
+  document.body.classList.toggle("full",on);document.body.classList.remove("bar");
+  $("fs").textContent=on?"退出全屏":"全屏";
+  const kb=navigator.keyboard;            // lets Alt+Tab and the Windows key reach the remote desktop
+  if(kb&&kb.lock){if(on)kb.lock().catch(()=>{});else kb.unlock()}
+  fit();later();
+}
+async function setFull(on){
+  if(!on){if(document.fullscreenElement)await document.exitFullscreen().catch(()=>{});showFull(false);return}
+  // iPhones cannot show a page full screen: hide our own toolbar there
+  const d=document.documentElement;if(d.requestFullscreen)await d.requestFullscreen({navigationUI:"hide"}).catch(()=>{});
+  const o=screen.orientation;          // Android only; others refuse
+  if(document.fullscreenElement&&o&&o.lock&&Math.min(screen.width,screen.height)<600)await o.lock("landscape").catch(()=>{});
+  showFull(true);
+}
+document.addEventListener("fullscreenchange",()=>{if(!document.fullscreenElement&&isFull())showFull(false)});
+let hideBar=0;
+const bar=on=>{clearTimeout(hideBar);document.body.classList.toggle("bar",on)};
+$("tab").onclick=()=>{bar(true);hideBar=setTimeout(()=>bar(false),5000)};
+window.addEventListener("mousemove",e=>{
+  if(!isFull()||navigator.maxTouchPoints&&matchMedia("(pointer:coarse)").matches)return;
+  if(e.clientY<=2&&!e.buttons)bar(true);
+  else if(document.body.classList.contains("bar")&&e.clientY>70){clearTimeout(hideBar);hideBar=setTimeout(()=>bar(false),500)}
+},true);
+
+// ---------------------------------------------------------------- follow the window
+let timer=0;
+function later(){clearTimeout(timer);timer=setTimeout(follow,1000)}
+function follow(){
+  if(!auto||!live||moving||!cred||!$("clip").hidden||document.activeElement===$("kbd"))return;
+  const w=want(),dw=Math.abs(w.width-asked.width),dh=Math.abs(w.height-asked.height);
+  const touch=matchMedia("(pointer:coarse)").matches;      // there a height-only change is the on-screen keyboard
+  if(w.dpi===asked.dpi&&dw<16&&(dh<16||touch&&isFull()===asked.full))return;
+  reopen(w);
+}
+async function reopen(w){
+  moving=true;note("正在调整到 "+w.width+" × "+w.height+"…");
+  const c=client;client=null;live=false;keys(false);try{c.disconnect()}catch(e){}
+  try{await new Promise(r=>setTimeout(r,300));await openAt(w)}
+  catch(x){end(x.message)}
+  finally{moving=false;note("")}
+}
+const note=m=>{$("note").textContent=m;$("note").hidden=!m};
+const autoText=()=>{$("auto").textContent="自动分辨率："+(auto?"开":"关");$("auto").setAttribute("aria-pressed",auto)};autoText();
+$("auto").onclick=()=>{auto=!auto;setPref("auto",auto?"1":"0");autoText();$("screen").focus();later()};
 
 function showError(t){$("err").textContent=t;$("err").hidden=!t}
 function finish(msg){
   if(!client)return;
   const c=client;client=null;live=false;
   keys(false);try{c.disconnect()}catch(e){}
+  end(msg);
+}
+function end(msg){
+  cred=null;
   $("screen").textContent="";display=null;$("clip").hidden=true;$("desk").hidden=true;$("login").hidden=false;
-  if(document.fullscreenElement)document.exitFullscreen();
+  if(isFull())setFull(false);
   showError(msg||"");$("go").disabled=false;$("go").textContent=msg?"重新连接":"连接";$("pw").focus();
 }
 $("form").onsubmit=async e=>{
   e.preventDefault();showError("");$("go").disabled=true;$("go").textContent="正在连接…";
   try{
+    setPref("full",$("fs0").checked?"1":"0");
+    if($("fs0").checked)await setFull(true);     // first: browsers allow it only right after the click
     await settle();$("login").hidden=true;$("desk").hidden=false;const w=want();$("desk").hidden=true;$("login").hidden=false;
-    const r=await fetch(base+"api/rdp/open",{method:"POST",headers:{"Content-Type":"application/json","X-Vmtune":"1"},
-      body:JSON.stringify({uuid,user:$("user").value,password:$("pw").value,...w})});
-    const text=await r.text();let j;try{j=JSON.parse(text)}catch(x){throw new Error("登录状态失效了，请回到飞牛桌面重新登录")}
-    if(!r.ok)throw new Error(j.error==="forbidden"?"需要用飞牛管理员账号登录":j.error||"连接失败");
+    cred={user:$("user").value,password:$("pw").value};
+    await openAt(w);
     try{localStorage.setItem(KEY,$("user").value.trim())}catch(x){}
-    start(j.token);
-  }catch(x){showError(x.message);$("go").disabled=false;$("go").textContent="重新连接"}
+  }catch(x){cred=null;if(isFull())setFull(false);showError(x.message);$("go").disabled=false;$("go").textContent="重新连接"}
 };
+async function openAt(w){
+  asked={...w,full:isFull()};
+  const r=await fetch(base+"api/rdp/open",{method:"POST",headers:{"Content-Type":"application/json","X-Vmtune":"1"},
+    body:JSON.stringify({uuid,...cred,...w})});
+  const text=await r.text();let j;try{j=JSON.parse(text)}catch(x){throw new Error("登录状态失效了，请回到飞牛桌面重新登录")}
+  if(!r.ok)throw new Error(j.error==="forbidden"?"需要用飞牛管理员账号登录":j.error||"连接失败");
+  start(j.token);
+}
 
 function start(token){
   lastErr=null;lastClip="";
@@ -118,7 +193,7 @@ function start(token){
   tunnel.onerror=c.onerror=s=>{if(!lastErr&&c===client)lastErr=s};
   c.onstatechange=s=>{
     if(c!==client)return;
-    if(s===3){live=true;$("pw").value="";$("st").textContent="已连接";keys(true);$("screen").focus();pushClip()}
+    if(s===3){live=true;$("pw").value="";$("st").textContent="已连接";keys(true);$("screen").focus();pushClip();later()}
     if(s===5)finish(why());
   };
   tunnel.onstatechange=s=>{if(c!==client)return;
@@ -149,9 +224,10 @@ function pointer(c){
 }
 function keys(on){
   if(!keyboard)keyboard=new Guacamole.Keyboard(document);
-  keyboard.onkeydown=on?k=>{if(client)client.sendKeyEvent(1,k);return false}:null;
+  const win=k=>k===0xFFE7?0xFFEB:k===0xFFE8?0xFFEC:k;       // Meta -> the Windows key
+  keyboard.onkeydown=on?k=>{if(client)client.sendKeyEvent(1,win(k));return false}:null;
   if(!on)keyboard.reset();
-  keyboard.onkeyup=on?k=>{if(client)client.sendKeyEvent(0,k)}:null;
+  keyboard.onkeyup=on?k=>{if(client)client.sendKeyEvent(0,win(k))}:null;
 }
 const tap=(...ks)=>{if(!live)return;ks.forEach(k=>client.sendKeyEvent(1,k));ks.reverse().forEach(k=>client.sendKeyEvent(0,k))};
 window.addEventListener("blur",()=>{if(keyboard)keyboard.reset()});
@@ -167,8 +243,7 @@ async function pushClip(){if(live&&$("clip").hidden&&navigator.clipboard&&naviga
 $("cad").onclick=()=>{tap(0xFFE3,0xFFE9,0xFFFF);$("screen").focus()};
 $("win").onclick=()=>{tap(0xFFEB);$("screen").focus()};
 $("off").onclick=()=>finish("");
-$("fs").onclick=()=>{const p=document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen();
-  if(p)p.catch(()=>{});$("screen").focus()};
+$("fs").onclick=()=>{setFull(!isFull());$("screen").focus()};
 const clip=open=>{$("clip").hidden=!open;keys(live&&!open);(open?$("ct"):$("screen")).focus()};
 $("cb").onclick=()=>clip($("clip").hidden);$("cclose").onclick=()=>clip(false);
 $("csend").onclick=()=>{lastClip="";sendClip($("ct").value);clip(false)};

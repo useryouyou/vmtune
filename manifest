@@ -1,5 +1,5 @@
 appname                    = vmtune
-version                    = 1.1.0
+version                    = 1.2.0
 display_name               = 虚拟机增强
 desc                       = 为飞牛 fnOS 自带的虚拟机应用补充高级管理功能，两边管理的是同一批虚拟机（第三方应用，非飞牛官方出品）。<br/><br/>日常管理：开关机、实时与 24 小时监控、网页控制台、网页远程桌面（RDP）、离线快照与回滚、克隆、导出备份、磁盘扩容与迁移、PCI 和 USB 直通、计划任务与开机顺序、带校验的 XML 编辑器。<br/><br/>性能调优：vCPU 绑核（区分性能核和能效核）、一键体检修复、宿主机 CPU 能耗策略、KSM 和 swappiness。<br/><br/>修改虚拟机配置前自动备份。页面不占用网络端口，只允许管理员从飞牛桌面打开。需要先安装「虚拟机」应用。
 platform                   = x86
@@ -12,4 +12,4 @@ desktop_applaunchname      = vmtune.Application
 ctl_stop                   = true
 disable_authorization_path = true
 install_dep_apps           = trim.vm
-changelog                  = 1.1.0：网页远程桌面的连接组件直接放进安装包，不再需要 Docker，也不用另外下载。
+changelog                  = 1.2.0：网页远程桌面支持真正的全屏，工具栏自动隐藏；自动识别屏幕，按窗口大小和缩放调整 Windows 分辨率。
