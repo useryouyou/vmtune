@@ -27,7 +27,7 @@ from core import cpuset, create, devices, host, memuse, monitor, pinning, rdp, s
 import uuid as uuidlib  # noqa: E402
 import xml.etree.ElementTree as ET  # noqa: E402
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 MAX_BODY = 256 * 1024
 log = logging.getLogger("vmtune")
 

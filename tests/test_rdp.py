@@ -3,8 +3,10 @@ import os
 import socket
 import struct
 import sys
+import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app"))
 from core import rdp  # noqa: E402
@@ -75,10 +77,29 @@ class Ticket(unittest.TestCase):
         self.assertEqual(rdp._num(None, 1, 100, 5), 5)
 
     def test_run_args(self):
-        a = " ".join(rdp.run_args())
-        self.assertIn("-p 127.0.0.1:14822:4822", a)
-        self.assertIn("--cap-drop ALL", a)
+        a = " ".join(rdp.run_args(True))
+        self.assertIn("-b 127.0.0.1 -l 14822", a)
+        for p in ("RootDirectory=" + rdp.GUACD_DIR, "CapabilityBoundingSet= ", "NoNewPrivileges=yes", "DynamicUser=yes"):
+            self.assertIn(p, a)
+        self.assertNotIn("--user", a)
+        self.assertIn("--user", rdp.run_args(False))
 
+    def test_ensure_guacd(self):
+        calls, active = [], [3]
+
+        def run(cmd):
+            calls.append(cmd[0])
+            return (active[0], "") if cmd[0] == "systemctl" else (0, "")
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(rdp, "_run", run), mock.patch.object(rdp, "GUACD_DIR", d):
+                self.assertRaises(rdp.RdpError, rdp.ensure_guacd)      # package without the component
+                os.makedirs(d + "/opt/guacamole/sbin")
+                open(d + "/opt/guacamole/sbin/guacd", "w").close()
+                rdp.ensure_guacd()
+                self.assertEqual(calls[-1], "systemd-run")
+                active[0] = 0
+                rdp.ensure_guacd()
+                self.assertEqual(calls[-1], "systemctl")               # already running: not started twice
 
 class FakeGuacd(object):
     def __init__(self, script):

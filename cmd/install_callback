@@ -9,5 +9,7 @@ if [ "$(id -u)" -eq 0 ]; then
     chown -R root:root "${TRIM_PKGVAR}" "${TRIM_APPDEST}" 2>/dev/null
     chmod 700 "${TRIM_PKGVAR}" 2>/dev/null
     chmod 755 "${TRIM_APPDEST}" 2>/dev/null
+    # versions <= 1.0.0 ran the remote desktop component in Docker, on the same port
+    command -v docker >/dev/null && timeout 15 docker rm -f vmtune-guacd >/dev/null 2>&1
 fi
 exit 0

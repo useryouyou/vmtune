@@ -6,7 +6,7 @@
 | [pako](https://github.com/nodeca/pako)，随 noVNC 附带 | `app/ui/novnc/vendor/pako` | MIT，见该目录的 `LICENSE` |
 | [guacamole-common-js](https://guacamole.apache.org/) 1.5.0，未修改 | `app/ui/guac` | Apache-2.0，见 `app/ui/guac/LICENSE.txt` |
 
-内置网页远程桌面运行时使用 Docker 镜像 `guacamole/guacd:1.6.0`（Apache-2.0）。它不包含在本仓库和安装包里，由用户自行下载。
+安装包里的 `guacd.tar.gz` 是内置网页远程桌面的连接组件，由 `tools/make-guacd.sh` 从官方镜像 `guacamole/guacd:1.6.0` 原样取出，包含 guacd（Apache-2.0）、FreeRDP（Apache-2.0）和它们依赖的库。完整清单、许可和源码地址见 `app/guacd-licenses`。
 
 Apache Guacamole  
 Copyright The Apache Software Foundation  

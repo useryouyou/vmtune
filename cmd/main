@@ -26,6 +26,9 @@ prepare_code() {
     rm -rf "${CODE}.new"
     mkdir -p "${CODE}.new" || return 1
     cp -r "${TRIM_APPDEST}/server.py" "${TRIM_APPDEST}/core" "${TRIM_APPDEST}/ui" "${CODE}.new/" || return 1
+    if [ -f "${TRIM_APPDEST}/guacd.tar.gz" ]; then
+        mkdir "${CODE}.new/guacd" && tar -xzf "${TRIM_APPDEST}/guacd.tar.gz" -C "${CODE}.new/guacd" --no-same-owner || return 1
+    fi
     find "${CODE}.new" -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null
     setfacl -R -b "${CODE}.new" 2>/dev/null
     chown -R root:root "${CODE}.new"
@@ -72,6 +75,7 @@ stop_legacy() {
 
 stop() {
     stop_legacy
+    [ "$(id -u)" -eq 0 ] && systemctl stop vmtune-guacd.service 2>/dev/null
     if alive; then
         local pid; pid="$(cat "${PID_FILE}")"
         kill -TERM "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null

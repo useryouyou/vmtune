@@ -6,6 +6,6 @@
 set -u
 . "$(dirname "$0")/common"
 rm -f "${SOCK}" 2>/dev/null
-docker rm -f vmtune-guacd >/dev/null 2>&1
+systemctl stop vmtune-guacd.service 2>/dev/null
 case "${CODE_DIR}" in /var/lib/vmtune/code) rm -rf /var/lib/vmtune ;; esac
 exit 0

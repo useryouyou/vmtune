@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """Built-in web RDP: browser <-WebSocket-> here <-TCP-> guacd <-RDP-> virtual machine.
 
-guacd (Apache Guacamole) runs in its own small container, published on loopback only and
-started the first time somebody connects. The page POSTs the Windows login once and gets a
+guacd (Apache Guacamole) comes with the app as a small file tree. systemd runs it unprivileged,
+locked into that tree, on loopback only, from the first time somebody connects. The page POSTs the Windows login once and gets a
 single-use ticket for the WebSocket, so the password is never in a URL, a log or a file.
 """
 
 import codecs
+import os
 import re
 import secrets
 import select
@@ -17,8 +18,8 @@ import time
 
 from . import streaming, virsh, wsproxy
 
-CONTAINER = "vmtune-guacd"
-IMAGE = "guacamole/guacd:1.6.0"
+UNIT = "vmtune-guacd.service"
+GUACD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "guacd")
 ADDR = ("127.0.0.1", 14822)
 RDP_PORT = 3389
 TICKET_TTL = 30
@@ -125,48 +126,50 @@ def handshake(up, params, width, height, dpi, timeout=20):
     return cid, sp, pending
 
 
-# ------------------------------------------------------------- guacd container
-def _docker(*args, **kw):
+# ------------------------------------------------------------- guacd service
+def run_args(root):
+    """Transient systemd unit: guacd sees only its own small file tree and has no privileges."""
+    props = ["RootDirectory=" + GUACD_DIR, "ProtectSystem=strict", "PrivateDevices=yes",
+             "TemporaryFileSystem=/data:size=64m,mode=1777",
+             "NoNewPrivileges=yes", "CapabilityBoundingSet=", "UMask=0077", "LimitCORE=0",
+             "ProtectProc=invisible", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
+             "ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes", "ProtectHostname=yes",
+             "RestrictNamespaces=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes", "LockPersonality=yes",
+             "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX", "MemoryDenyWriteExecute=yes",
+             "SystemCallArchitectures=native", "SystemCallFilter=@system-service", "SystemCallErrorNumber=EPERM",
+             "MemoryMax=1G", "TasksMax=256", "TimeoutStopSec=3"]
+    props.append("DynamicUser=yes" if root else "PrivateUsers=yes")
+    cmd = ["systemd-run", "--quiet", "--collect", "--service-type=exec", "--unit", UNIT] + ([] if root else ["--user"])
+    for p in props:
+        cmd += ["-p", p]
+    return cmd + ["-E", "HOME=/data", "-E", "LC_ALL=C.UTF-8",
+                  "/opt/guacamole/sbin/guacd", "-f", "-b", ADDR[0], "-l", str(ADDR[1]), "-L", "info"]
+
+
+def _run(cmd):
     try:
-        p = subprocess.run(["docker"] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=kw.get("timeout", 30))
-    except FileNotFoundError:
-        raise RdpError("NAS 上没有装 Docker，内置远程桌面需要它")
-    except subprocess.TimeoutExpired:
-        raise RdpError("Docker 没有响应，稍后再试")
-    return p.returncode, p.stdout.decode("utf-8", "replace").strip(), p.stderr.decode("utf-8", "replace").strip()
-
-
-def run_args():
-    """Least privilege: loopback port only, no capabilities, bounded memory and processes."""
-    return ["run", "-d", "--name", CONTAINER, "--pull", "never", "--restart", "no",
-            "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
-            "--memory", "1g", "--pids-limit", "256", "--log-opt", "max-size=2m", "--log-opt", "max-file=2",
-            "-e", "LOG_LEVEL=info", "-p", "%s:%d:4822" % ADDR, IMAGE]
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RdpError("连接组件启动失败：%s" % exc)
+    return p.returncode, p.stdout.decode("utf-8", "replace").strip()
 
 
 _guacd_lock = threading.Lock()
 
 
 def ensure_guacd():
+    root = os.geteuid() == 0
     with _guacd_lock:
-        rc, out, _err = _docker("inspect", "-f", "{{.State.Running}} {{.Config.Image}}", CONTAINER)
-        if rc == 0 and out == "true " + IMAGE:
+        if _run(["systemctl"] + ([] if root else ["--user"]) + ["is-active", "--quiet", UNIT])[0] == 0:
             return
-        if rc == 0 and out.endswith(" " + IMAGE):
-            rc, _out, err = _docker("start", CONTAINER)
-        else:
-            if rc == 0:   # left over from a version that used another image
-                _docker("rm", "-f", CONTAINER)
-            rc, _out, err = _docker(*run_args())
+        if not os.path.isfile(GUACD_DIR + "/opt/guacamole/sbin/guacd"):
+            raise RdpError("安装包里缺少远程桌面组件，请重新安装虚拟机增强")
+        rc, out = _run(run_args(root))
         if rc:
-            if "No such image" in err or "not found" in err.lower():
-                raise RdpError("缺少组件镜像 %s。在 NAS 终端运行 docker pull %s 后再试" % (IMAGE, IMAGE))
-            raise RdpError("连接组件启动失败：" + err[-200:])
-
+            raise RdpError("连接组件启动失败：" + out[-200:])
 
 def open_guacd(params, width, height, dpi, addr=None, tries=20):
-    """Connect and log in. Docker's proxy accepts before guacd is ready, so retry early hang-ups."""
+    """Connect and log in. guacd may still be starting, so retry early failures."""
     last = None
     for _ in range(tries):
         up = None
@@ -276,7 +279,7 @@ def bridge(conn, up, splitter, pending):
             if got:
                 conn.sendall(wsproxy.frame("".join(raw for raw, _op in got).encode("utf-8"), 0x1))
             if any(op == "disconnect" for _raw, op in got):
-                return   # Docker's proxy can keep the TCP side open after guacd has finished
+                return   # guacd can keep the TCP side open after it has finished
         if conn in r:
             data = conn.recv(65536)
             if not data:

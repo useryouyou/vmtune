@@ -7,6 +7,7 @@ for t in tests/test_*.py; do
     echo "== ${t}"
     (cd tests && python3 -W ignore "$(basename "${t}")")
 done
+[ -f app/guacd.tar.gz ] || bash tools/make-guacd.sh
 VERSION="$(sed -n 's/^version *= *//p' manifest)"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "${STAGE}"' EXIT
