@@ -1,0 +1,11 @@
+#!/bin/bash
+# After uninstall: remove the socket only. Live CPU pins stay until each VM
+# restarts, and host knobs (EPP, KSM, swappiness) return to defaults at the
+# next NAS reboot. VM XML backups in the data dir are left for the user unless
+# fnOS removes the data dir itself.
+set -u
+. "$(dirname "$0")/common"
+rm -f "${SOCK}" 2>/dev/null
+docker rm -f vmtune-guacd >/dev/null 2>&1
+case "${CODE_DIR}" in /var/lib/vmtune/code) rm -rf /var/lib/vmtune ;; esac
+exit 0

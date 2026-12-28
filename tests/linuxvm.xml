@@ -1,0 +1,57 @@
+<domain type='qemu'>
+  <name>demovm02</name>
+  <uuid>bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb</uuid>
+  <title>linuxvm</title>
+  <metadata>
+    <customMeta xmlns="customMeta">
+      <osType xmlns="osType">linux</osType>
+      <osVersion xmlns="osVersion">6.x - 2.6 Kernel</osVersion>
+      <autostart xmlns="autostart">true</autostart>
+    </customMeta>
+  </metadata>
+  <memory unit='KiB'>4194304</memory>
+  <currentMemory unit='KiB'>4194304</currentMemory>
+  <vcpu placement='static'>3</vcpu>
+  <os>
+    <type arch='x86_64' machine='pc-i440fx-7.2'>hvm</type>
+    <bootmenu enable='yes' timeout='5000'/>
+  </os>
+  <features>
+    <acpi/>
+  </features>
+  <cpu mode='custom' match='exact' check='full'>
+    <model fallback='forbid'>EPYC</model>
+    <vendor>AMD</vendor>
+    <topology sockets='1' dies='1' cores='3' threads='1'/>
+    <feature policy='require' name='acpi'/>
+    <feature policy='disable' name='topoext'/>
+  </cpu>
+  <clock offset='localtime'>
+    <timer name='rtc' tickpolicy='catchup'/>
+  </clock>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type='file' device='cdrom'>
+      <driver name='qemu' type='raw'/>
+      <source file='/vol3/1000/iso/debian-13.6.0-amd64-netinst.iso'/>
+      <target dev='hda' bus='ide'/>
+      <readonly/>
+    </disk>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2'/>
+      <source file='/vol1/vm/pool/bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb-bbbb.qcow2'/>
+      <target dev='sda' bus='scsi'/>
+      <address type='drive' controller='0' bus='0' target='0' unit='0'/>
+    </disk>
+    <controller type='scsi' index='0' model='virtio-scsi'/>
+    <controller type='scsi' index='1' model='lsilogic'/>
+    <interface type='bridge'>
+      <source bridge='eth0-ovs'/>
+      <model type='virtio'/>
+    </interface>
+    <video>
+      <model type='vga' vram='16384' heads='1' primary='yes'/>
+    </video>
+    <memballoon model='virtio'/>
+  </devices>
+</domain>

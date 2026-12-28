@@ -1,0 +1,4 @@
+guacamole-common.min.js: Apache Guacamole guacamole-common-js 1.5.0
+https://guacamole.apache.org/ - Copyright The Apache Software Foundation
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Unmodified minified build. Full license text: LICENSE.txt

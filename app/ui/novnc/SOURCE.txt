@@ -1,0 +1,4 @@
+noVNC v1.7.0 (https://github.com/novnc/noVNC), unmodified copy of core/ and vendor/.
+Source archive: https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz
+SHA-256: B1003A11B6E6E8D8F7F5E5586DAAE7F8CA651D8AEE0AA155FF9AC841C48F52C6
+License: MPL-2.0 for noVNC core; vendor/pako is MIT. See LICENSE.txt.

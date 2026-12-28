@@ -1,0 +1,90 @@
+#!/bin/bash
+# vmtune lifecycle: start | stop | status
+set -u
+. "$(dirname "$0")/common"
+paths_ok || exit 1
+
+mkdir -p "${RUN_DIR}" "${LOG_DIR}"
+if [ "$(id -u)" -eq 0 ]; then
+    chown root:root /var/lib/vmtune "${RUN_DIR}" && chmod 700 /var/lib/vmtune "${RUN_DIR}"
+fi
+
+alive() {
+    [ -f "${PID_FILE}" ] || return 1
+    local pid; pid="$(cat "${PID_FILE}" 2>/dev/null)"
+    [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null
+}
+
+# Root must never execute code that a non-root account can edit. Volumes are
+# mounted with fnOS "trimacl", which gives the Administrators group write access
+# to everything under /vol*, including target/ and var/. So we run from a
+# root-only copy on the system disk, refreshed on every start.
+CODE="${CODE_DIR}"
+prepare_code() {
+    [ "$(id -u)" -eq 0 ] || { CODE="${TRIM_APPDEST}"; return 0; }
+    mkdir -p "$(dirname "${CODE}")" && chmod 700 "$(dirname "${CODE}")" && chown root:root "$(dirname "${CODE}")"
+    rm -rf "${CODE}.new"
+    mkdir -p "${CODE}.new" || return 1
+    cp -r "${TRIM_APPDEST}/server.py" "${TRIM_APPDEST}/core" "${TRIM_APPDEST}/ui" "${CODE}.new/" || return 1
+    find "${CODE}.new" -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null
+    setfacl -R -b "${CODE}.new" 2>/dev/null
+    chown -R root:root "${CODE}.new"
+    chmod -R u=rwX,go=rX "${CODE}.new"
+    chmod 700 "${CODE}.new"
+    rm -rf "${CODE}" && mv "${CODE}.new" "${CODE}"
+}
+
+start() {
+    stop_legacy
+    alive && exit 0
+    prepare_code || { echo "准备运行目录失败" > "${ERR}"; exit 1; }
+    rm -f "${SOCK}" "${REAL_SOCK}"
+    local size; size="$(stat -c%s "${LOG_DIR}/stdout.log" 2>/dev/null || echo 0)"
+    [ "${size}" -gt 2097152 ] && mv -f "${LOG_DIR}/stdout.log" "${LOG_DIR}/stdout.log.1"
+    setsid "${PY}" -I "${CODE}/server.py" --data "${TRIM_PKGVAR}" \
+        --ui "${CODE}/ui" --sock "${REAL_SOCK}" --prefix /app/vmtune \
+        >> "${LOG_DIR}/stdout.log" 2>&1 < /dev/null &
+    echo $! > "${PID_FILE}"
+    [ "${REAL_SOCK}" != "${SOCK}" ] && ln -sfn "${REAL_SOCK}" "${SOCK}"
+    for _ in $(seq 1 25); do
+        [ -S "${SOCK}" ] && exit 0
+        alive || break
+        sleep 0.2
+    done
+    echo "虚拟机增强启动失败：" > "${ERR}"
+    tail -n 8 "${LOG_DIR}/stdout.log" >> "${ERR}" 2>/dev/null
+    exit 1
+}
+
+stop_legacy() {
+    # versions <= 0.2.7 kept the pid file on the volume
+    local old="${TRIM_PKGVAR}/run/vmtune.pid"
+    [ "${old}" = "${PID_FILE}" ] && return 0
+    [ -f "${old}" ] || return 0
+    local pid; pid="$(cat "${old}" 2>/dev/null)"
+    if [ -n "${pid}" ] && grep -q 'vmtune' "/proc/${pid}/cmdline" 2>/dev/null; then
+        kill -TERM "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null
+        for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "${pid}" 2>/dev/null || break; sleep 0.3; done
+        kill -KILL "${pid}" 2>/dev/null
+    fi
+    rm -f "${old}"
+}
+
+stop() {
+    stop_legacy
+    if alive; then
+        local pid; pid="$(cat "${PID_FILE}")"
+        kill -TERM "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null
+        for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "${pid}" 2>/dev/null || break; sleep 0.3; done
+        kill -KILL "${pid}" 2>/dev/null
+    fi
+    rm -f "${PID_FILE}" "${SOCK}" "${REAL_SOCK}"
+    exit 0
+}
+
+case "${1:-}" in
+    start) start ;;
+    stop) stop ;;
+    status) alive && exit 0 || exit 3 ;;
+    *) exit 1 ;;
+esac

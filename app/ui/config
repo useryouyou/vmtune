@@ -1,0 +1,17 @@
+{
+    ".url": {
+        "vmtune.Application": {
+            "title": "虚拟机增强",
+            "desc": "快照、监控、控制台、直通与性能优化",
+            "icon": "images/icon_{0}.png",
+            "type": "iframe",
+            "gatewayPrefix": "/app/vmtune",
+            "gatewaySocket": "app.sock",
+            "url": "/app/vmtune/",
+            "allUsers": false,
+            "control": {
+                "accessPerm": "readonly"
+            }
+        }
+    }
+}

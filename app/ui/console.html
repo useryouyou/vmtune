@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>控制台</title>
+<style>
+html,body{margin:0;height:100%;background:#0b1220;color:#cbd5e1;font:13px "Microsoft YaHei UI",system-ui,sans-serif}
+#bar{display:flex;gap:8px;align-items:center;padding:6px 10px;background:#111827}
+#bar button{background:#1f2937;color:#e5e7eb;border:1px solid #374151;border-radius:6px;padding:3px 10px;cursor:pointer}
+#st{margin-left:auto;color:#94a3b8}
+#screen{position:absolute;top:36px;left:0;right:0;bottom:0}
+body.embed #bar{display:none}body.embed #screen{top:0}
+</style>
+</head>
+<body>
+<div id="bar"><button id="cad">Ctrl+Alt+Del</button><button id="scale">缩放：适应窗口</button><button id="fs">全屏</button><span id="st">连接中…</span></div>
+<div id="screen"></div>
+<script type="module">
+import RFB from "./novnc/core/rfb.js";
+const q = new URLSearchParams(location.search);
+const uuid = q.get("uuid") || "";
+if (q.get("embed")) document.body.classList.add("embed");
+const st = document.getElementById("st");
+const base = location.href.replace(/console\.html.*$/, "");
+const url = base.replace(/^http/, "ws") + "api/console?uuid=" + encodeURIComponent(uuid);
+let rfb;
+function connect() {
+  rfb = new RFB(document.getElementById("screen"), url, { wsProtocols: ["binary"] });
+  rfb.scaleViewport = true;
+  rfb.resizeSession = false;
+  rfb.addEventListener("connect", () => { st.textContent = "已连接"; parent.postMessage({ console: "connected" }, "*"); });
+  rfb.addEventListener("disconnect", e => { st.textContent = e.detail.clean ? "已断开" : "连接失败，3 秒后重试"; if (!e.detail.clean) setTimeout(connect, 3000); });
+  rfb.addEventListener("credentialsrequired", () => { const p = prompt("VNC 密码"); if (p != null) rfb.sendCredentials({ password: p }); });
+}
+connect();
+document.getElementById("cad").onclick = () => rfb.sendCtrlAltDel();
+document.getElementById("fs").onclick = () => document.documentElement.requestFullscreen();
+document.getElementById("scale").onclick = e => { rfb.scaleViewport = !rfb.scaleViewport; e.target.textContent = rfb.scaleViewport ? "缩放：适应窗口" : "缩放：原始大小"; };
+window.addEventListener("message", e => { if (e.data && e.data.cmd === "cad") rfb.sendCtrlAltDel(); });
+</script>
+</body>
+</html>

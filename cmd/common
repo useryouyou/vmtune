@@ -1,0 +1,38 @@
+#!/bin/bash
+# Shared paths for the lifecycle scripts. Sourced, not executed.
+export PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin
+APPNAME=vmtune
+APP_LINK="/var/apps/${APPNAME}"
+
+if [ -z "${TRIM_APPDEST:-}" ] || [ ! -d "${TRIM_APPDEST:-}" ]; then
+    [ -e "${APP_LINK}" ] && TRIM_APPDEST="$(readlink -f "${APP_LINK}/target" 2>/dev/null)"
+fi
+if [ -z "${TRIM_PKGVAR:-}" ] || [ ! -d "${TRIM_PKGVAR:-}" ]; then
+    [ -L "${APP_LINK}/var" ] && TRIM_PKGVAR="$(readlink -f "${APP_LINK}/var" 2>/dev/null)"
+fi
+
+ERR="${TRIM_TEMP_LOGFILE:-/dev/null}"
+PY="$(command -v python3 2>/dev/null || echo /usr/bin/python3)"
+# The gateway connects to SOCK. On /vol* trimacl lets the Administrators group
+# open files whatever their mode, so when running as root the real socket and the
+# pid file live in a root-only folder on the system disk and SOCK is a symlink.
+SOCK="${TRIM_APPDEST}/app.sock"
+LOG_DIR="${TRIM_PKGVAR}/logs"
+CODE_DIR=/var/lib/vmtune/code
+if [ "$(id -u)" -eq 0 ]; then
+    RUN_DIR=/var/lib/vmtune/run
+    REAL_SOCK="${RUN_DIR}/app.sock"
+else
+    RUN_DIR="${TRIM_PKGVAR}/run"
+    REAL_SOCK="${SOCK}"
+fi
+PID_FILE="${RUN_DIR}/vmtune.pid"
+
+paths_ok() {
+    case "${TRIM_PKGVAR:-}" in ""|"/") echo "无法定位数据目录" > "${ERR}"; return 1 ;; esac
+    if [ -z "${TRIM_APPDEST:-}" ] || [ ! -f "${TRIM_APPDEST}/server.py" ]; then
+        echo "无法定位应用目录（TRIM_APPDEST='${TRIM_APPDEST:-}'）" > "${ERR}"
+        return 1
+    fi
+    return 0
+}

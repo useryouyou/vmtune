@@ -1,0 +1,13 @@
+#!/bin/bash
+# After install / upgrade: create data dirs. Everything is root-only: the
+# process runs as root and the data holds full VM XML backups.
+set -u
+. "$(dirname "$0")/common"
+paths_ok || exit 1
+mkdir -p "${TRIM_PKGVAR}/backups" "${RUN_DIR}" "${LOG_DIR}"
+if [ "$(id -u)" -eq 0 ]; then
+    chown -R root:root "${TRIM_PKGVAR}" "${TRIM_APPDEST}" 2>/dev/null
+    chmod 700 "${TRIM_PKGVAR}" 2>/dev/null
+    chmod 755 "${TRIM_APPDEST}" 2>/dev/null
+fi
+exit 0

@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>虚拟机增强</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><path d="M7 9l2.5 2L7 13M12 13h4"/></svg></div>
+  <div style="min-width:0"><h1>虚拟机增强</h1><div class="sub" id="hostline">加载中…</div></div>
+  <div class="meters" id="meters"></div>
+</header>
+<nav id="nav"></nav>
+<main id="main"><div class="empty loading">加载中…</div></main>
+<script src="vm.js"></script>
+<script>
+"use strict";
+const TABS=[["vms","虚拟机"],["overview","CPU 分布"],["health","体检与修复"],["pin","绑核"],["host","宿主机"],["tasks","计划任务"],["backup","备份与日志"]];
+let S=null, tab="vms", draft={};
+function route(){const h=location.hash.slice(1)||"vms";const m=h.match(/^vm\/([0-9a-f-]{36})(?:\/(\w+))?$/);
+  if(m){tab="vms";return {vm:m[1],sub:m[2]}}if(h==="create"){tab="vms";return {create:true}}tab=TABS.some(t=>t[0]===h)?h:"vms";return {}}
+window.addEventListener("hashchange",()=>{if(S){route();renderHeader();render()}});
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtCpus=a=>{a=[...new Set(a)].sort((x,y)=>x-y);const r=[];for(let i=0;i<a.length;){let j=i;while(j+1<a.length&&a[j+1]===a[j]+1)j++;r.push(i===j?a[i]:a[i]+"-"+a[j]);i=j+1}return r.join(",")};
+const gib=m=>(m/1024).toFixed(1)+" GB";
+
+async function api(path,body){
+  const opt=body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json","X-Vmtune":"1"},body:JSON.stringify(body)};
+  const r=await fetch(path,opt);let j={};try{j=await r.json()}catch(e){}
+  if(!r.ok)throw new Error(j.error||j.reason||("HTTP "+r.status));
+  return j;
+}
+function toast(msg,err){const t=document.createElement("div");t.className="toast"+(err?" err":"");t.textContent=msg;document.body.appendChild(t);setTimeout(()=>t.remove(),err?7000:3500)}
+function modal(html){const m=document.createElement("div");m.className="modal";m.innerHTML='<div class="box">'+html+'</div>';m.addEventListener("click",e=>{if(e.target===m||e.target.dataset.close!==undefined)m.remove()});document.body.appendChild(m);return m}
+
+async function load(){
+  try{S=await api("api/state")}catch(e){$("#main").innerHTML='<div class="card"><h2>无法读取状态</h2><div class="muted">'+esc(e.message)+'</div></div>';return}
+  route();renderHeader();render();
+}
+function renderHeader(){
+  const h=S.host,m=h.mem,c=h.cpu;
+  $("#hostline").textContent=`${c.model} · 性能核 ${fmtCpus(c.p)}${c.e.length?" · 能效核 "+fmtCpus(c.e):""} · 内核 ${h.kernel} · v${S.version}`;
+  const used=m.total-m.available,sw=m.swap_total-m.swap_free;
+  const mp=m.total?used/m.total:0,sp=m.swap_total?sw/m.swap_total:0;
+  const lvl=(x,a,b)=>x>b?"hot":x>a?"mid":"";
+  $("#meters").innerHTML=`<div class="meter"><div class="mv"><span>内存</span><span><b>${gib(used)}</b> / ${gib(m.total)}</span></div><div class="bar ${lvl(mp,.75,.9)}"><i style="width:${mp*100}%"></i></div></div>
+  <div class="meter"><div class="mv"><span>Swap</span><span><b>${gib(sw)}</b> / ${gib(m.swap_total)}</span></div><div class="bar ${lvl(sp,.5,.8)}"><i style="width:${sp*100}%"></i></div></div>`;
+  $("#nav").innerHTML=TABS.map(([k,v])=>`<button class="${k===tab?"on":""}" data-tab="${k}">${v}${k==="health"?badgeCount():""}</button>`).join("");
+}
+function badgeCount(){let n=S.host_issues.filter(i=>i.level!=="info").length;S.domains.forEach(d=>(d.issues||[]).forEach(i=>{if(i.level!=="info")n++}));return n?` <span class="tag bad">${n}</span>`:""}
+$("#nav").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;location.hash=b.dataset.tab});
+
+function render(){const r=route();if(typeof clearTimers==="function")clearTimers();
+  const fn=r.vm?()=>vmDetail(r.vm,r.sub):r.create?createPage:({vms,overview,health,pin,host,tasks,backup})[tab];
+  const pageErr=e=>{$("#main").innerHTML=`<div class="card"><h2>这一页没能加载</h2><div class="muted">${esc(e&&e.message||String(e))}</div><div class="row" style="margin-top:10px"><button class="btn pri" onclick="load()">重试</button></div></div>`};
+  try{const p=fn();if(p&&p.catch)p.catch(pageErr)}catch(e){pageErr(e)}}
+const dom=u=>S.domains.find(d=>d.uuid===u);
+const title=d=>d.title||d.name;
+
+// ------------------------------------------------------------ overview
+function overview(){
+  const c=S.host.cpu, occ={};
+  S.domains.forEach(d=>{if(!d.live)return;Object.entries(d.live.where).forEach(([v,cpu])=>{(occ[cpu]=occ[cpu]||[]).push(title(d)+" v"+v)})});
+  const cpus=c.cpus.map(x=>{const f=x.max_mhz?Math.min(1,(x.cur_mhz||0)/x.max_mhz):0;
+    return `<div class="cpu ${x.kind} ${occ[x.id]?"busy":""}" title="当前频率 ${x.cur_mhz||"-"} / ${x.max_mhz||"-"} MHz"><div class="heat" style="height:${Math.round(f*100)}%"></div><div class="row" style="justify-content:space-between"><b>CPU ${x.id}</b><span class="tag ${x.kind==="P"?"p":"e"}">${x.kind==="P"?"P":x.kind==="E"?"E":"?"}</span></div>
+    <div class="dim">${x.cur_mhz?(x.cur_mhz/1000).toFixed(2)+" GHz":"-"}</div><div class="who">${esc((occ[x.id]||[]).join("、"))||'<span class="dim">空闲</span>'}</div></div>`}).join("");
+  const vms=S.domains.map(d=>{
+    if(d.error)return `<div class="card"><h2>${esc(d.name)}</h2><div class="muted">${esc(d.error)}</div></div>`;
+    const f=d.facts,bad=(d.issues||[]).filter(i=>i.level==="bad").length,warn=(d.issues||[]).filter(i=>i.level==="warn").length;
+    return `<div class="card" style="margin:0"><h2>${esc(title(d))} <span class="tag ${d.running?"run":""}">${d.running?"运行中":"已关机"}</span>${d.pending_restart?'<span class="tag warn">待冷启动生效</span>':""}</h2>
+    <div class="kv"><span class="muted">虚拟化</span><span>${f.domain_type==="kvm"?"KVM":'<span class="tag bad">软件模拟 TCG</span>'} · ${esc(f.machine)} · ${f.firmware}</span>
+    <span class="muted">vCPU / 内存</span><span>${f.vcpus} 个 · ${gib(f.memory_mib)}</span>
+    <span class="muted">绑核</span><span>${d.profile?'<span class="tag info">已设置</span>':'<span class="dim">未设置</span>'}</span>
+    <span class="muted">直通设备</span><span>${f.hostdevs.length?esc(f.hostdevs.join(", ")):'<span class="dim">无</span>'}</span>
+    <span class="muted">体检</span><span>${bad?`<span class="tag bad">${bad} 个严重</span> `:""}${warn?`<span class="tag warn">${warn} 个建议</span>`:""}${!bad&&!warn?'<span class="tag run">良好</span>':""}</span></div></div>`}).join("");
+  const rc=S.reconcile;
+  $("#main").innerHTML=`<div class="card"><h2>CPU 分布 <span class="dim">· 每个核心上现在跑着哪台虚拟机的哪个 vCPU（实时位置，每次刷新都可能变化）</span></h2><div class="cpus">${cpus}</div>
+  <div class="legend"><span><i style="background:var(--p-soft)"></i>性能核</span><span><i style="background:var(--e-soft)"></i>能效核</span><span>底色高度 = 当前频率占最高频率的比例</span></div></div>
+  <div class="grid">${vms}</div>
+  <div class="card" style="margin-top:14px"><h2>后台自动绑核</h2><div class="dim">${S.auto_pin?"已开启":"已关闭"}，每 10 秒检查一次。上次检查：${rc.at?new Date(rc.at*1000).toLocaleTimeString():"尚未运行"}${rc.applied.length?"，刚刚校正了 "+rc.applied.length+" 台":""}${rc.errors.length?'，<span style="color:var(--bad)">出错：'+esc(rc.errors.map(e=>e.error).join("; "))+"</span>":""}</div></div>`;
+}
+
+// ------------------------------------------------------------ health
+function health(){
+  const all=[...S.host_issues,...S.domains.flatMap(d=>d.issues||[])];
+  const cnt=l=>all.filter(i=>i.level===l).length;
+  const block=(list,d)=>{const main=list.filter(i=>i.level!=="info"),opt=list.filter(i=>i.level==="info");
+    if(!list.length)return '<div class="allgood">✓ 没有发现问题</div>';
+    return (main.map(i=>issueHtml(i,d)).join("")||'<div class="allgood">✓ 没有必须处理的问题</div>')+
+      (opt.length?`<details class="opt"><summary>可选优化 ${opt.length} 项</summary>${opt.map(i=>issueHtml(i,d)).join("")}</details>`:"")};
+  const head=(d,list)=>{const b=list.filter(i=>i.level==="bad").length,w=list.filter(i=>i.level==="warn").length,o=list.filter(i=>i.level==="info").length;
+    return `<span class="sp"></span>${b?`<span class="tag bad">${b} 严重</span>`:""}${w?`<span class="tag warn">${w} 建议</span>`:""}${o?`<span class="tag">${o} 可选</span>`:""}`};
+  const fixable=d=>(d.issues||[]).filter(i=>i.action&&i.action!=="eject"&&i.level!=="info");
+  const vm=S.domains.filter(d=>!d.error).map(d=>`<div class="card"><h2>${esc(title(d))} <span class="tag ${d.running?"run":""}">${d.running?"运行中":"已关机"}</span>${d.pending_restart?'<span class="tag warn">有改动待冷启动生效</span>':""}${head(d,d.issues||[])}${fixable(d).length>1?`<button class="btn pri" style="margin-left:8px" data-fixall="${d.uuid}">修复全部 ${fixable(d).length} 项</button>`:""}</h2>
+    ${block(d.issues||[],d)}</div>`).join("");
+  $("#main").innerHTML=`<div class="stats">
+      <div class="stat"><div class="k">严重</div><div class="v" style="color:${cnt("bad")?"var(--bad)":"inherit"}">${cnt("bad")}</div></div>
+      <div class="stat"><div class="k">建议</div><div class="v" style="color:${cnt("warn")?"var(--warn)":"inherit"}">${cnt("warn")}</div></div>
+      <div class="stat"><div class="k">可选优化</div><div class="v">${cnt("info")}</div></div>
+      <div class="stat"><div class="k">待冷启动生效</div><div class="v">${S.domains.filter(d=>d.pending_restart).length}<small>台</small></div></div></div>
+  <div class="notice">标着「需冷启动」的修复会写入虚拟机的持久配置（改之前自动备份），要等虚拟机<b>完全关机再开机</b>才生效；在虚拟机里点「重启」不算。修改正在运行的虚拟机不会打断它。</div>
+  <div class="card"><h2>宿主机${head(null,S.host_issues)}</h2>${block(S.host_issues,null)}</div>${vm}`;
+}
+function issueHtml(i,d){
+  let acts="";
+  if(d&&i.action){
+    acts=(i.action!=="eject"?`<button class="btn" data-preview="${d.uuid}" data-action="${i.action}">预览改动</button>`:"")+
+         `<button class="btn pri" data-fix="${d.uuid}" data-action="${i.action}">${i.action==="eject"?"弹出":"修复"}</button>`;
+  }else if(d&&i.id==="pin"){acts=`<button class="btn" data-goto="pin">去设置</button>`}
+  else if(!d&&/能耗|KSM/.test(i.title)){acts=`<button class="btn" data-goto="host">去设置</button>`}
+  return `<div class="issue ${i.level}"><div><div class="row"><span class="tag ${i.level}">${{bad:"严重",warn:"建议",info:"可选"}[i.level]}</span><span class="t">${esc(i.title)}</span>${d&&i.action&&i.cold?'<span class="tag">需冷启动</span>':""}</div><div class="muted" style="margin-top:3px">${esc(i.detail)}</div></div><div class="acts">${acts}</div></div>`;
+}
+
+// ------------------------------------------------------------ pin
+function pin(){
+  const run=S.domains.filter(d=>!d.error);
+  const c=S.host.cpu;
+  const blocks=run.map(d=>{
+    const f=d.facts,n=d.live?Object.keys(d.live.vcpupin).length||f.vcpus:f.vcpus;
+    const pr=draft[d.uuid]||d.profile||{vcpus:Array.from({length:n},()=>[]),emulator:[],iothread:[]};
+    draft[d.uuid]=JSON.parse(JSON.stringify(pr));
+    while(draft[d.uuid].vcpus.length<n)draft[d.uuid].vcpus.push([]);
+    draft[d.uuid].vcpus.length=n;
+    const now=d.live?d.live.where:{};
+    const runs=[];c.cpus.forEach(x=>{const r=runs[runs.length-1];r&&r.k===x.kind?r.n++:runs.push({k:x.kind,n:1})});
+    const head=(c.hybrid?'<tr><th></th>'+runs.map(r=>`<th colspan="${r.n}" class="grp ${r.k}">${r.k==="P"?"性能核":r.k==="E"?"能效核":""}</th>`).join("")+'</tr>':"")+
+      '<tr><th></th>'+c.cpus.map(x=>`<th class="${x.kind}">${x.id}</th>`).join("")+'</tr>';
+    const row=(lab,key,idx)=>{const set=key==="v"?draft[d.uuid].vcpus[idx]:draft[d.uuid][key];
+      return `<tr><td class="lab">${lab}</td>`+c.cpus.map(x=>`<td class="c ${set.includes(x.id)?"on":""} ${x.kind} ${key==="v"&&now[idx]===x.id?"now":""}" data-u="${d.uuid}" data-k="${key}" data-i="${idx??""}" data-cpu="${x.id}"></td>`).join("")+'</tr>'};
+    let rows="";for(let i=0;i<n;i++)rows+=row("vCPU "+i,"v",i);
+    rows+=row("模拟线程","emulator")+row("IO 线程","iothread");
+    const vc=f.vcpus>c.p.length&&c.hybrid?`<button class="btn" data-fix="${d.uuid}" data-action="vcpus" data-param="${c.p.length}">把 vCPU 改为 ${c.p.length}（需冷启动）</button>`:"";
+    return `<div class="card"><h2>${esc(title(d))} <span class="tag ${d.running?"run":""}">${d.running?"运行中":"已关机"}</span>${d.profile?'<span class="tag info">已绑定</span>':""}</h2>
+      <div style="overflow:auto"><table class="mx">${head}${rows}</table></div>
+      <div class="dim" style="margin:6px 0 10px">点格子选择核心；一行可以选多个核心（在其中浮动）。橙点 = 这个 vCPU 现在实际所在的核心。</div>
+      <div class="row"><button class="btn pri" data-save="${d.uuid}">保存并立即应用</button><button class="btn danger" data-clear="${d.uuid}" ${d.profile?"":"disabled"}>取消绑定</button>${vc}</div></div>`}).join("");
+  $("#main").innerHTML=`<div class="card"><h2>绑核方案</h2><div class="muted">绑核设置保存在本应用里，<b>不写进虚拟机配置</b>，所以在飞牛界面里编辑虚拟机也不会把它冲掉。虚拟机启动后 10 秒内会自动应用；运行中修改立即生效，不需要重启。</div>
+    <div class="row" style="margin-top:10px"><button class="btn pri" id="rec">一键推荐（为所有运行中的虚拟机）</button>
+    <label class="row"><input type="checkbox" class="tg" id="autopin" ${S.auto_pin?"checked":""}> 后台自动应用</label></div><div id="recnotes"></div></div>${blocks||'<div class="empty">没有虚拟机。</div>'}`;
+  $("#autopin").onchange=async e=>{try{await api("api/autopin",{on:e.target.checked});toast("已"+(e.target.checked?"开启":"关闭")+"自动应用")}catch(x){toast(x.message,1)}};
+  $("#rec").onclick=async()=>{try{const r=await api("api/recommend");Object.assign(draft,r.profiles);pin();
+    $("#recnotes").innerHTML=`<div class="notice" style="margin-top:10px">已填入推荐方案，<b>还没有保存</b>，请逐个检查后点「保存并立即应用」。${r.notes.map(n=>"<br>· "+esc(n)).join("")}<br>· 主虚拟机的 vCPU 一一绑定到性能核；模拟线程和 IO 线程放到前两个能效核；其他虚拟机在剩下的能效核里浮动。</div>`}catch(x){toast(x.message,1)}};
+}
+document.addEventListener("click",async e=>{
+  const t=e.target;
+  if(t.matches("td.c")){const u=t.dataset.u,k=t.dataset.k,cpu=+t.dataset.cpu;const arr=k==="v"?draft[u].vcpus[+t.dataset.i]:draft[u][k];
+    const i=arr.indexOf(cpu);i>=0?arr.splice(i,1):arr.push(cpu);arr.sort((a,b)=>a-b);t.classList.toggle("on");return}
+  if(t.dataset.goto){location.hash=t.dataset.goto;return}
+  if(t.dataset.save){const u=t.dataset.save,p=draft[u];
+    if(p.vcpus.some(v=>!v.length))return toast("每个 vCPU 至少要选一个核心",1);
+    t.disabled=true;try{const r=await api("api/profile",{uuid:u,profile:p});toast(r.note||("已应用"+(r.applied.length?"，调整了 "+r.applied.length+" 项":"，已经是这个状态")));delete draft[u];await load()}catch(x){toast(x.message,1)}t.disabled=false;return}
+  if(t.dataset.clear){if(!confirm("取消绑定后，这台虚拟机的 vCPU 会重新在所有核心上浮动。继续？"))return;
+    try{await api("api/profile/clear",{uuid:t.dataset.clear});delete draft[t.dataset.clear];toast("已取消绑定");await load()}catch(x){toast(x.message,1)}return}
+  if(t.dataset.preview){try{const r=await api(`api/preview?uuid=${t.dataset.preview}&action=${t.dataset.action}`);
+    modal(`<h2 style="margin-top:0">改动预览：${esc(title(dom(t.dataset.preview)))}</h2><pre class="diff">${diff(r.old,r.new)}</pre><div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-close>关闭</button></div>`)}catch(x){toast(x.message,1)}return}
+  if(t.dataset.fix){const d=dom(t.dataset.fix),a=t.dataset.action;
+    const msg=a==="eject"?`弹出「${title(d)}」上挂着的所有光盘镜像？`:`修改「${title(d)}」的配置（会先自动备份）。${d.running?"它正在运行，改动要等完全关机再开机后才生效。":"下次开机生效。"}继续？`;
+    if(!confirm(msg))return;t.disabled=true;
+    try{const r=await api("api/fix",{uuid:d.uuid,action:a,param:t.dataset.param});toast(a==="eject"?"已弹出 "+(r.ejected.join(", ")||"0 个"):"已写入，备份："+r.backup);await load()}catch(x){toast(x.message,1)}
+    t.disabled=false;return}
+  if(t.dataset.fixall){const d=dom(t.dataset.fixall);
+    const list=(d.issues||[]).filter(i=>i.action&&i.action!=="eject"&&i.level!=="info");
+    if(!confirm(`依次写入「${title(d)}」的 ${list.length} 项修复：\n\n${list.map(i=>"· "+i.title).join("\n")}\n\n每一项写入前都会单独备份并严格校验，任何一项失败就停下。${d.running?"它正在运行，要等完全关机再开机后才生效。":"下次开机生效。"}继续？`))return;
+    t.disabled=true;let ok=0;
+    for(const i of list){t.textContent=`正在写入 ${ok+1}/${list.length}…`;
+      try{await api("api/fix",{uuid:d.uuid,action:i.action});ok++}catch(x){toast(`「${i.title}」失败：${x.message}（前 ${ok} 项已写入）`,1);break}}
+    if(ok===list.length)toast(`已写入全部 ${ok} 项`);await load();return}
+  if(t.dataset.restore){if(!confirm("用这份备份覆盖「"+title(dom(t.dataset.restore))+"」的配置？当前配置会先另存一份。"))return;
+    try{await api("api/restore",{uuid:t.dataset.restore,name:t.dataset.name});toast("已恢复，冷启动后生效");await load()}catch(x){toast(x.message,1)}return}
+});
+function diff(a,b){
+  const A=a.split("\n").map(s=>s.trim()),B=b.split("\n").map(s=>s.trim()),n=A.length,m=B.length;
+  const L=Array.from({length:n+1},()=>new Int32Array(m+1));
+  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)L[i][j]=A[i]===B[j]?L[i+1][j+1]+1:Math.max(L[i+1][j],L[i][j+1]);
+  const out=[];let i=0,j=0;
+  while(i<n||j<m){if(i<n&&j<m&&A[i]===B[j]){out.push([" ",A[i]]);i++;j++}else if(j<m&&(i>=n||L[i][j+1]>=L[i+1][j])){out.push(["+",B[j]]);j++}else{out.push(["-",A[i]]);i++}}
+  const keep=new Set();out.forEach((o,k)=>{if(o[0]!==" ")for(let x=k-3;x<=k+3;x++)keep.add(x)});
+  let html="",gap=false;out.forEach((o,k)=>{if(!keep.has(k)){if(!gap)html+='<span class="dim">…</span>\n';gap=true;return}gap=false;
+    html+=o[0]==="+"?`<span class="add">+ ${esc(o[1])}</span>`:o[0]==="-"?`<span class="del">- ${esc(o[1])}</span>`:`  ${esc(o[1])}\n`});
+  return html||"（没有变化）";
+}
+
+// ------------------------------------------------------------ host
+function storageCard(){
+  const vols=S.volumes||[];if(!vols.length)return "";
+  const qlc=/SSDPEKNW|SSDPEKNU|QVO|660p|665p/i;
+  const rows=vols.map(v=>{const m=v.media||{},used=v.total-v.free,p=v.total?used/v.total:0;
+    const isQ=(m.models||[]).some(x=>qlc.test(x)),slow=m.kind==="机械硬盘"||isQ;
+    const on=S.domains.filter(d=>d.facts&&d.facts.disks.some(x=>x.device==="disk"&&(x.source||"").startsWith(v.path+"/"))).map(d=>esc(title(d)));
+    return `<tr><td class="mono">${esc(v.path)}</td>
+      <td><span class="tag ${slow?"warn":m.kind==="NVMe"?"run":""}" title="${esc((m.models||[]).join("、"))}">${esc(m.kind||"未知")}${isQ?" · QLC":""}${m.disks>1?" ×"+m.disks:""}</span><div class="dim" style="font-size:12px">${esc((m.models||[]).join("、"))}</div></td>
+      <td style="min-width:180px">${gib(used/1048576)} / ${gib(v.total/1048576)}<div class="bar ${p>.9?"hot":p>.75?"mid":""}" style="width:160px"><i style="width:${p*100}%"></i></div></td>
+      <td>${on.length?on.join("、"):'<span class="dim">无</span>'}</td></tr>`}).join("");
+  return `<div class="card"><h2>存储空间 <span class="dim">· 虚拟机系统盘建议放在 NVMe（非 QLC）上</span></h2>
+    <table class="tbl"><tr><th>位置</th><th>硬盘</th><th>已用 / 总量</th><th>上面的虚拟机磁盘</th></tr>${rows}</table></div>`;
+}
+function host(){
+  const k=S.knobs,c=S.host.cpu,ch=c.epp_choices.length?c.epp_choices:["default","performance","balance_performance","balance_power","power"];
+  const sel=(id,v)=>`<select id="${id}"><option value="">不修改（当前 ${esc(v||"-")}）</option>${ch.map(x=>`<option ${S.saved_knobs[id]===x?"selected":""}>${x}</option>`).join("")}</select>`;
+  const m=S.host.mem;
+  $("#main").innerHTML=`<div class="card"><h2>CPU 能耗策略（EPP）</h2>
+    <div class="kv"><span class="muted">性能核 ${fmtCpus(c.p)}</span><span>${sel("epp_p",k.epp_p)}</span>
+    ${c.e.length?`<span class="muted">能效核 ${fmtCpus(c.e)}</span><span>${sel("epp_e",k.epp_e)}</span>`:""}
+    <span class="muted">调频器</span><span>${esc([...new Set(c.cpus.map(x=>x.governor))].join("/"))}</span></div>
+    <div class="dim" style="margin-top:8px">performance：升频最快，游戏和串流最稳，待机多几瓦。balance_performance 是系统默认。</div></div>
+  <div class="card"><h2>内存</h2><div class="kv">
+    <span class="muted">KSM 内存合并</span><span><select id="ksm"><option value="">不修改（当前 ${m.ksm_run==="1"?"开":"关"}）</option><option value="1" ${S.saved_knobs.ksm==="1"?"selected":""}>开启</option><option value="0" ${S.saved_knobs.ksm==="0"?"selected":""}>关闭</option></select> <span class="dim">已合并 ${m.ksm_sharing} MiB</span></span>
+    <span class="muted">swappiness</span><span><input type="number" id="swappiness" min="0" max="200" placeholder="${esc(m.swappiness)}" value="${esc(S.saved_knobs.swappiness||"")}"> <span class="dim">当前 ${esc(m.swappiness)}，数值越小越不愿意换出到 swap；内存吃紧时可以试 10</span></span>
+    <span class="muted">透明大页</span><span>${esc(m.thp)} <span class="dim">（已用 ${gib(m.anon_huge)}，保持 always 即可）</span></span>
+    <span class="muted">内存压力</span><span class="dim">${esc(m.psi.split("\n")[0]||"-")}</span></div></div>
+  <div class="card" id="memcard"><h2>内存去向</h2><div class="muted">统计中…</div></div>
+  ${storageCard()}
+  <div class="row"><button class="btn pri" id="saveknobs">保存并应用</button><button class="btn danger" id="resetknobs">恢复成修改前的值</button>
+  <span class="dim">这些设置开机后由本应用自动重新应用；卸载应用后，下次重启 NAS 会回到系统默认值。</span></div>`;
+  const iso=S.isolate||{},isoCpus=new Set(iso.cpus&&iso.cpus.length?iso.cpus:c.p);
+  $("#main").insertAdjacentHTML("afterbegin",`<div class="card"><h2>动态核心隔离</h2>
+    <div class="dim" style="margin-bottom:10px">绑定在下面这些核心上的虚拟机运行时，把 NAS 自己的服务和 Docker 容器挪到其余核心，让虚拟机独占这些核心；虚拟机都关机后自动还回来。只影响宿主机进程，不影响虚拟机；只在运行时生效，重启 NAS 或停用本应用后自动恢复。</div>
+    <label class="row"><input type="checkbox" class="tg" id="iso_on" ${iso.enabled?"checked":""}>启用</label>
+    <div class="cores" style="margin:8px 0">${c.cpus.map(x=>`<label class="core ${isoCpus.has(x.id)?"on":""}" style="cursor:pointer"><input type="checkbox" data-iso="${x.id}" ${isoCpus.has(x.id)?"checked":""} style="display:none">${x.kind}${x.id}</label>`).join("")}</div>
+    <div class="row"><button class="btn pri" id="iso_save">保存</button><span class="dim">现在 NAS 服务可用的核心：${iso.host_cpus?esc(iso.host_cpus):"全部"}</span></div></div>`);
+  document.querySelectorAll("[data-iso]").forEach(el=>el.onchange=()=>el.parentElement.classList.toggle("on",el.checked));
+  $("#iso_save").onclick=async()=>{const cpus=[...document.querySelectorAll("[data-iso]:checked")].map(x=>+x.dataset.iso);
+    try{const r=await api("api/isolation",{enabled:$("#iso_on").checked,cpus});toast("已保存，NAS 服务现在可用："+(r.host_cpus||"全部核心"));await load()}catch(x){toast(x.message,1)}};
+  $("#saveknobs").onclick=async()=>{const kn={epp_p:$("#epp_p").value,ksm:$("#ksm").value,swappiness:$("#swappiness").value};if($("#epp_e"))kn.epp_e=$("#epp_e").value;
+    try{const r=await api("api/knobs",{knobs:kn});toast(r.ok?"已应用":"部分失败："+r.errors.join("; "),!r.ok);await load()}catch(x){toast(x.message,1)}};
+  $("#resetknobs").onclick=async()=>{if(!confirm("把本应用改过的宿主机参数都恢复成修改前的值？"))return;try{await api("api/knobs/reset",{});toast("已恢复");await load()}catch(x){toast(x.message,1)}};
+  const mc=$("#memcard");if(window.MEMLAST)mc.innerHTML=window.MEMLAST;
+  memCard(mc).then(()=>{window.MEMLAST=mc.innerHTML});
+}
+
+// ------------------------------------------------------------ backup
+async function backup(){
+  const opts=S.domains.filter(d=>!d.error).map(d=>`<option value="${d.uuid}">${esc(title(d))}</option>`).join("");
+  $("#main").innerHTML=`<div class="card"><h2>配置备份</h2><div class="row"><select id="bdom">${opts}</select><button class="btn" id="bxml">查看当前配置 XML</button></div><div id="blist" style="margin-top:10px"></div></div>
+  <div class="card"><h2>操作日志</h2><pre id="logtext">加载中…</pre></div>`;
+  const show=async()=>{const u=$("#bdom").value;if(!u)return;const r=await api("api/backups?uuid="+u);
+    $("#blist").innerHTML=r.items.length?r.items.map(n=>`<div class="issue"><span style="font-family:var(--mono)">${esc(n)}</span><div class="acts"><button class="btn" data-restore="${u}" data-name="${esc(n)}">恢复</button></div></div>`).join(""):'<div class="empty">还没有备份。每次「修复」之前会自动备份。</div>'};
+  $("#bdom").onchange=show;show();
+  $("#bxml").onclick=async()=>{const r=await api("api/xml?uuid="+$("#bdom").value);modal(`<pre>${esc(r.xml)}</pre><div class="row" style="margin-top:12px;justify-content:flex-end"><button class="btn" data-close>关闭</button></div>`)};
+  try{$("#logtext").textContent=(await api("api/log")).text||"（空）"}catch(x){$("#logtext").textContent=x.message}
+}
+
+load();setInterval(()=>{if(!document.querySelector(".modal")&&tab==="overview")load()},10000);
+</script>
+</body>
+</html>
