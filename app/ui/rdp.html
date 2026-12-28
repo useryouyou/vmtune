@@ -34,7 +34,7 @@ label{display:block;margin:14px 0 5px}
 .full #bar{position:absolute;top:0;left:0;right:0;z-index:8;transform:translateY(-100%);visibility:hidden;transition:transform .15s,visibility .15s;box-shadow:0 8px 24px #0008}
 .full.bar #bar{transform:none;visibility:visible}
 .full #tab{display:block;position:absolute;z-index:7;top:0;left:50%;transform:translateX(-50%);width:64px;height:18px;padding:0;border-top:0;border-radius:0 0 10px 10px;opacity:.35;font-size:11px;line-height:1}
-.full #tab:hover{opacity:.9}.full.bar #tab{display:none}
+.full #tab:hover,.full #tab:focus-visible{opacity:.9}.full.bar #tab{top:var(--barh,44px);opacity:.9;z-index:9}
 #note{position:absolute;z-index:6;left:50%;bottom:24px;transform:translateX(-50%);background:#111827e6;border:1px solid #374151;border-radius:10px;padding:8px 14px;font-size:13px;pointer-events:none;max-width:calc(100% - 24px)}
 @media (prefers-reduced-motion:reduce){.full #bar{transition:none}}
 #clip{position:absolute;z-index:9;top:46px;left:10px;width:min(360px,calc(100% - 20px));background:#111827;border:1px solid #374151;border-radius:12px;padding:12px;box-shadow:0 12px 40px #0009}
@@ -52,11 +52,11 @@ label{display:block;margin:14px 0 5px}
   <div id="err" role="alert" hidden></div>
   <button class="pri" id="go">连接</button>
   <div class="warn">连接后，正在使用的 Moonlight 或其他远程桌面会断开。</div>
-  <div class="dim" style="margin-top:12px">填 Windows 的登录密码，不是 PIN。本应用不会保存密码。</div>
+  <div class="dim" style="margin-top:12px">填 Windows 的登录密码，不是 PIN。本应用不会保存密码。<span id="ver"></span></div>
 </form></div>
 <div id="desk" hidden>
   <div id="bar"><button id="cad">Ctrl+Alt+Del</button><button id="win">Win 键</button><button id="cb">剪贴板</button><button id="kb">键盘</button><button id="fs">全屏</button><button id="auto" title="窗口大小变化后，自动按新尺寸调整 Windows 的分辨率"></button><button id="off">断开</button><span id="st" role="status">连接中…</span></div>
-  <button id="tab" aria-label="显示工具栏" title="显示工具栏">▼</button><div id="note" role="status" hidden></div>
+  <button id="tab" aria-label="显示工具栏">▼</button><div id="note" role="status" hidden></div>
   <div id="screen" tabindex="0" aria-label="远程桌面画面"></div>
   <div id="clip" hidden><label for="ct" style="margin:0">剪贴板文字</label><textarea id="ct" placeholder="在这里粘贴文字，点「发送」后，到远程电脑里按 Ctrl+V"></textarea>
     <div class="r"><button id="cclose">关闭</button><button class="pri" id="csend">发送</button></div></div>
@@ -69,6 +69,18 @@ const $=i=>document.getElementById(i), uuid=new URLSearchParams(location.search)
 const base=location.href.replace(/rdp\.html.*$/,""), KEY="vmtune.rdp.user."+uuid;
 let client=null, display=null, keyboard=null, live=false, lastErr=null, lastClip="";
 let cred=null, asked=null, moving=false;   // cred: only in this page's memory, and only while connected
+const PAGE="__VERSION__";   // the server fills this in; an open page from an older version reloads itself
+$("ver").textContent=" v"+PAGE;
+function renew(){                // returns false when it has only just reloaded, so it can never loop
+  let t=0;try{t=+sessionStorage.getItem("vmtune.rdp.renew")||0;sessionStorage.setItem("vmtune.rdp.renew",Date.now());localStorage.setItem(KEY,$("user").value.trim())}catch(e){return false}
+  if(Date.now()-t<15000)return false;
+  location.reload();return true;
+}
+async function checkPage(){
+  if(client||moving||$("pw").value)return;
+  try{const r=await fetch(base+"api/version",{cache:"no-store"});if(!r.ok)return;const v=(await r.json()).version;if(v&&v!==PAGE&&!client&&!$("pw").value)renew()}catch(e){}
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkPage()});
 const pref=(k,d)=>{try{return localStorage.getItem("vmtune.rdp."+k)||d}catch(e){return d}}, setPref=(k,v)=>{try{localStorage.setItem("vmtune.rdp."+k,v)}catch(e){}};
 let auto=pref("auto","1")==="1";
 $("fs0").checked=pref("full","0")==="1";
@@ -105,7 +117,7 @@ window.addEventListener("resize",()=>{fit();later()});
 // ---------------------------------------------------------------- full screen
 const isFull=()=>document.body.classList.contains("full");
 function showFull(on){
-  document.body.classList.toggle("full",on);document.body.classList.remove("bar");
+  document.body.classList.toggle("full",on);bar(false);
   $("fs").textContent=on?"退出全屏":"全屏";
   const kb=navigator.keyboard;            // lets Alt+Tab and the Windows key reach the remote desktop
   if(kb&&kb.lock){if(on)kb.lock().catch(()=>{});else kb.unlock()}
@@ -120,14 +132,10 @@ async function setFull(on){
   showFull(true);
 }
 document.addEventListener("fullscreenchange",()=>{if(!document.fullscreenElement&&isFull())showFull(false)});
-let hideBar=0;
-const bar=on=>{clearTimeout(hideBar);document.body.classList.toggle("bar",on)};
-$("tab").onclick=()=>{bar(true);hideBar=setTimeout(()=>bar(false),5000)};
-window.addEventListener("mousemove",e=>{
-  if(!isFull()||navigator.maxTouchPoints&&matchMedia("(pointer:coarse)").matches)return;
-  if(e.clientY<=2&&!e.buttons)bar(true);
-  else if(document.body.classList.contains("bar")&&e.clientY>70){clearTimeout(hideBar);hideBar=setTimeout(()=>bar(false),500)}
-},true);
+// in full screen only this button shows or hides the toolbar; the mouse position never does
+const bar=on=>{document.body.style.setProperty("--barh",$("bar").offsetHeight+"px");document.body.classList.toggle("bar",on);
+  const n=on?"收起工具栏":"显示工具栏";$("tab").textContent=on?"▲":"▼";$("tab").setAttribute("aria-label",n);$("tab").setAttribute("aria-expanded",on)};
+$("tab").onclick=()=>{bar(!document.body.classList.contains("bar"));$("screen").focus()};
 
 // ---------------------------------------------------------------- follow the window
 let timer=0;
@@ -161,7 +169,7 @@ function end(msg){
   cred=null;
   $("screen").textContent="";display=null;$("clip").hidden=true;$("desk").hidden=true;$("login").hidden=false;
   if(isFull())setFull(false);
-  showError(msg||"");$("go").disabled=false;$("go").textContent=msg?"重新连接":"连接";$("pw").focus();
+  showError(msg||"");$("go").disabled=false;$("go").textContent=msg?"重新连接":"连接";$("pw").focus();setTimeout(checkPage,1500);setTimeout(checkPage,8000);
 }
 $("form").onsubmit=async e=>{
   e.preventDefault();showError("");$("go").disabled=true;$("go").textContent="正在连接…";
@@ -177,8 +185,9 @@ $("form").onsubmit=async e=>{
 async function openAt(w){
   asked={...w,full:isFull()};
   const r=await fetch(base+"api/rdp/open",{method:"POST",headers:{"Content-Type":"application/json","X-Vmtune":"1"},
-    body:JSON.stringify({uuid,...cred,...w})});
+    body:JSON.stringify({uuid,...cred,...w,page:PAGE})});
   const text=await r.text();let j;try{j=JSON.parse(text)}catch(x){throw new Error("登录状态失效了，请回到飞牛桌面重新登录")}
+  if(j.stale&&renew())throw new Error("应用已更新，正在刷新页面…");
   if(!r.ok)throw new Error(j.error==="forbidden"?"需要用飞牛管理员账号登录":j.error||"连接失败");
   start(j.token);
 }

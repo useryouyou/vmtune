@@ -9,6 +9,14 @@
             "gatewaySocket": "app.sock",
             "url": "/app/vmtune/",
             "allUsers": false,
+            "feature": {
+                "app": {
+                    "navigationStyle": "default",
+                    "backgroundColor": "auto",
+                    "pageOrientation": "auto",
+                    "desktopMode": "auto"
+                }
+            },
             "control": {
                 "accessPerm": "readonly"
             }

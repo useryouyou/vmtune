@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>虚拟机增强</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -14,6 +14,7 @@
 </header>
 <nav id="nav"></nav>
 <main id="main"><div class="empty loading">加载中…</div></main>
+<div id="tabbar" role="navigation" aria-label="主导航"></div>
 <script src="vm.js"></script>
 <script>
 "use strict";
@@ -48,10 +49,31 @@ function renderHeader(){
   const lvl=(x,a,b)=>x>b?"hot":x>a?"mid":"";
   $("#meters").innerHTML=`<div class="meter"><div class="mv"><span>内存</span><span><b>${gib(used)}</b> / ${gib(m.total)}</span></div><div class="bar ${lvl(mp,.75,.9)}"><i style="width:${mp*100}%"></i></div></div>
   <div class="meter"><div class="mv"><span>Swap</span><span><b>${gib(sw)}</b> / ${gib(m.swap_total)}</span></div><div class="bar ${lvl(sp,.5,.8)}"><i style="width:${sp*100}%"></i></div></div>`;
-  $("#nav").innerHTML=TABS.map(([k,v])=>`<button class="${k===tab?"on":""}" data-tab="${k}">${v}${k==="health"?badgeCount():""}</button>`).join("");
+  $("#nav").innerHTML=TABS.map(([k,v])=>`<button class="${k===tab?"on":""}" data-tab="${k}">${v}${k==="health"?badgeCount():""}</button>`).join("");renderTabbar();
 }
 function badgeCount(){let n=S.host_issues.filter(i=>i.level!=="info").length;S.domains.forEach(d=>(d.issues||[]).forEach(i=>{if(i.level!=="info")n++}));return n?` <span class="tag bad">${n}</span>`:""}
 $("#nav").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;location.hash=b.dataset.tab});
+
+const ICON={vms:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',health:'<path d="M3 12h4l2-6 4 12 2-6h6"/>',
+  host:'<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',tasks:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  more:'<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>',
+  overview:'<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',pin:'<path d="M12 21v-6M7 4h10l-1.5 6 2.5 5H6l2.5-5z"/>',backup:'<path d="M4 7h16v13H4zM8 7V4h8v3M9 13h6"/>'};
+const svg=k=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[k]}</svg>`;
+const BAR=[["vms","虚拟机"],["health","体检"],["host","宿主机"],["tasks","任务"]];
+function renderTabbar(){
+  const more=!BAR.some(b=>b[0]===tab),n=badgeCount();
+  $("#tabbar").innerHTML=BAR.map(([k,v])=>`<button class="${k===tab?"on":""}" data-tab="${k}" ${k===tab?'aria-current="page"':""}>${svg(k)}<span>${v}</span>${k==="health"?n:""}</button>`).join("")+
+    `<button class="${more?"on":""}" data-more aria-haspopup="true">${svg("more")}<span>更多</span></button>`;
+}
+$("#tabbar").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;
+  if(b.dataset.tab){location.hash=b.dataset.tab;scrollTo(0,0);return}
+  const m=modal('<div class="morelist">'+TABS.filter(t=>!BAR.some(x=>x[0]===t[0])).map(([k,v])=>`<button data-tab="${k}" class="${k===tab?"on":""}">${svg(k)}${v}</button>`).join("")+'</div><button class="btn" data-close style="width:100%;margin-top:12px;justify-content:center">取消</button>');
+  m.querySelectorAll("[data-tab]").forEach(x=>x.onclick=()=>{m.remove();location.hash=x.dataset.tab;scrollTo(0,0)})});
+// phones show each table row as a card, so every cell needs its column name
+function labelTables(){document.querySelectorAll("table.tbl:not(.cards)").forEach(t=>{const r=[...t.rows],h=r.length?[...r[0].cells]:[];
+  if(!h.length||h.some(c=>c.tagName!=="TH"))return;t.classList.add("cards");r[0].classList.add("hd");
+  r.slice(1).forEach(x=>[...x.cells].forEach((c,i)=>{const n=h[i]?h[i].textContent.trim():"";if(n&&c.colSpan===1)c.dataset.th=n}))})}
+new MutationObserver(labelTables).observe(document.body,{childList:true,subtree:true});
 
 function render(){const r=route();if(typeof clearTimers==="function")clearTimers();
   const fn=r.vm?()=>vmDetail(r.vm,r.sub):r.create?createPage:({vms,overview,health,pin,host,tasks,backup})[tab];
@@ -201,7 +223,8 @@ function host(){
   const k=S.knobs,c=S.host.cpu,ch=c.epp_choices.length?c.epp_choices:["default","performance","balance_performance","balance_power","power"];
   const sel=(id,v)=>`<select id="${id}"><option value="">不修改（当前 ${esc(v||"-")}）</option>${ch.map(x=>`<option ${S.saved_knobs[id]===x?"selected":""}>${x}</option>`).join("")}</select>`;
   const m=S.host.mem;
-  $("#main").innerHTML=`<div class="card"><h2>CPU 能耗策略（EPP）</h2>
+  $("#main").innerHTML=`<div class="card" id="srcard"><h2>核显共享（SR-IOV）</h2><div class="empty loading">正在检测…</div></div>
+  <div class="card"><h2>CPU 能耗策略（EPP）</h2>
     <div class="kv"><span class="muted">性能核 ${fmtCpus(c.p)}</span><span>${sel("epp_p",k.epp_p)}</span>
     ${c.e.length?`<span class="muted">能效核 ${fmtCpus(c.e)}</span><span>${sel("epp_e",k.epp_e)}</span>`:""}
     <span class="muted">调频器</span><span>${esc([...new Set(c.cpus.map(x=>x.governor))].join("/"))}</span></div>
@@ -216,7 +239,7 @@ function host(){
   <div class="row"><button class="btn pri" id="saveknobs">保存并应用</button><button class="btn danger" id="resetknobs">恢复成修改前的值</button>
   <span class="dim">这些设置开机后由本应用自动重新应用；卸载应用后，下次重启 NAS 会回到系统默认值。</span></div>`;
   const iso=S.isolate||{},isoCpus=new Set(iso.cpus&&iso.cpus.length?iso.cpus:c.p);
-  $("#main").insertAdjacentHTML("afterbegin",`<div class="card"><h2>动态核心隔离</h2>
+  $("#srcard").insertAdjacentHTML("afterend",`<div class="card"><h2>动态核心隔离</h2>
     <div class="dim" style="margin-bottom:10px">绑定在下面这些核心上的虚拟机运行时，把 NAS 自己的服务和 Docker 容器挪到其余核心，让虚拟机独占这些核心；虚拟机都关机后自动还回来。只影响宿主机进程，不影响虚拟机；只在运行时生效，重启 NAS 或停用本应用后自动恢复。</div>
     <label class="row"><input type="checkbox" class="tg" id="iso_on" ${iso.enabled?"checked":""}>启用</label>
     <div class="cores" style="margin:8px 0">${c.cpus.map(x=>`<label class="core ${isoCpus.has(x.id)?"on":""}" style="cursor:pointer"><input type="checkbox" data-iso="${x.id}" ${isoCpus.has(x.id)?"checked":""} style="display:none">${x.kind}${x.id}</label>`).join("")}</div>
@@ -227,6 +250,7 @@ function host(){
   $("#saveknobs").onclick=async()=>{const kn={epp_p:$("#epp_p").value,ksm:$("#ksm").value,swappiness:$("#swappiness").value};if($("#epp_e"))kn.epp_e=$("#epp_e").value;
     try{const r=await api("api/knobs",{knobs:kn});toast(r.ok?"已应用":"部分失败："+r.errors.join("; "),!r.ok);await load()}catch(x){toast(x.message,1)}};
   $("#resetknobs").onclick=async()=>{if(!confirm("把本应用改过的宿主机参数都恢复成修改前的值？"))return;try{await api("api/knobs/reset",{});toast("已恢复");await load()}catch(x){toast(x.message,1)}};
+  sriovCard($("#srcard"));
   const mc=$("#memcard");if(window.MEMLAST)mc.innerHTML=window.MEMLAST;
   memCard(mc).then(()=>{window.MEMLAST=mc.innerHTML});
 }

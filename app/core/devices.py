@@ -66,8 +66,11 @@ def pci_devices():
         cls = _read(d + "/class")
         if cls.startswith("0x0604") or cls.startswith("0x0600"):  # bridges, host bridge
             continue
+        vf_of = os.path.basename(os.path.realpath(d + "/physfn")) if os.path.exists(d + "/physfn") else ""
+        gpu_vf = bool(vf_of) and cls.startswith("0x03")
         out.append({"addr": addr, "name": names.get(addr, addr), "driver": drv, "group": grp,
-                    "class": cls, "protected": drv in PROTECTED_DRIVERS,
+                    "gpu_vf": gpu_vf, "vf_count": int(_read(d + "/sriov_numvfs", "0") or 0),
+                    "class": cls, "protected": drv in PROTECTED_DRIVERS and not gpu_vf,
                     "vfio": drv == "vfio-pci"})
     groups = {}
     for x in out:

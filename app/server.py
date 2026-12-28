@@ -23,11 +23,11 @@ from urllib.parse import urlparse, parse_qs
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import cpuset, create, devices, host, memuse, monitor, pinning, rdp, schedule, storage, streaming, virsh, wsproxy, xmlhw, xmlopt  # noqa: E402
+from core import sriov, cpuset, create, devices, host, memuse, monitor, pinning, rdp, schedule, storage, streaming, virsh, wsproxy, xmlhw, xmlopt  # noqa: E402
 import uuid as uuidlib  # noqa: E402
 import xml.etree.ElementTree as ET  # noqa: E402
 
-VERSION = "1.2.0"
+VERSION = "1.3.1"
 MAX_BODY = 256 * 1024
 log = logging.getLogger("vmtune")
 
@@ -109,6 +109,8 @@ class Core(object):
         self.cfg_path = os.path.join(data_dir, "config.json")
         self.cfg = self._load()
         self.last_reconcile = {"at": 0, "applied": [], "errors": []}
+        self.sriov_lock = threading.Lock()
+        self.sriov_error = ""
         self.jobs = storage.Jobs()
         self.snaps = storage.Snapshots(data_dir, self.backup)
         self.monitor = monitor.Monitor(hist_path=os.path.join(data_dir, "history.json"))
@@ -130,6 +132,7 @@ class Core(object):
         cfg.setdefault("isolate", {"enabled": False, "cpus": []})
         cfg.setdefault("isolate_applied", "")
         cfg.setdefault("moonlight_web", "")
+        cfg.setdefault("sriov", {"vfs": 0})
         return cfg
 
     def save(self):
@@ -294,6 +297,8 @@ class Core(object):
         if mem["ksm_run"] == "0":
             out.append({"level": "info", "title": "KSM 内存合并未开启",
                         "detail": "开启后内核会合并多台虚拟机之间相同的内存页，内存紧张时能省出一些空间，代价是少量 CPU。"})
+        if self.sriov_error:
+            out.append({"level": "warn", "title": "核显 SR-IOV 没有自动恢复", "detail": self.sriov_error})
         p_epp = {c["epp"] for c in snap["cpu"]["cpus"] if c["kind"] == "P"}
         if snap["cpu"]["hybrid"] and p_epp and p_epp != {"performance"}:
             out.append({"level": "info", "title": "性能核的能耗策略是 %s" % "/".join(sorted(p_epp)),
@@ -623,6 +628,11 @@ class Core(object):
             if held:
                 raise ValueError("直通设备正被其他运行中的虚拟机占用：" + "；".join(
                     "%s → %s" % (a, "、".join(t)) for a, t in sorted(held.items())) + "。请先把那台关机。")
+            gone = [a for a in xmlopt.facts(virsh.dumpxml(uuid, inactive=True))["hw"]["pci"]
+                    if not os.path.exists("/sys/bus/pci/devices/" + a)] if action == "start" else []
+            if gone:
+                raise ValueError("直通设备 %s 现在不存在。如果它是虚拟核显，请到「宿主机 → 核显共享」重新开启；"
+                                 "不需要了就在「硬件」页移除。" % "、".join(gone))
         out = virsh.power(uuid, action)
         log.info("power %s %s", uuid, action)
         return {"ok": True, "msg": out.strip()}
@@ -661,6 +671,8 @@ class Core(object):
         dev = next((x for x in devices.pci_devices() if x["addr"] == addr), None)
         if dev is None:
             raise ValueError("宿主机上没有这个 PCI 设备")
+        if dev.get("vf_count"):
+            raise ValueError("%s 已经拆分成多个虚拟设备，不能把它本身直通出去，否则分出去的都会失效" % addr)
         if dev["protected"] and not force:
             raise ValueError("%s 正被宿主机的 %s 驱动使用（磁盘、网卡或核显），直通会让 NAS 自己失去它" %
                              (addr, dev["driver"]))
@@ -672,6 +684,110 @@ class Core(object):
         if members:
             r["warning"] = "同一 IOMMU 组里还有 %s，它们也要直通或不被宿主机使用，否则虚拟机会启动失败" % ", ".join(members)
         return r
+
+    # ---------------------------------------------------------- integrated GPU sharing (SR-IOV)
+    def _pci_users(self):
+        """{pci address: [{uuid, title, running}]} over every VM's saved and live configuration."""
+        out = {}
+        for d in virsh.list_domains():
+            run = d["state"] != "shut off"
+            seen = set()
+            for inactive in ((True, False) if run else (True,)):
+                try:
+                    f = xmlopt.facts(virsh.dumpxml(d["uuid"], inactive=inactive))
+                except Exception:  # noqa
+                    continue
+                for a in set(f["hw"]["pci"]) - seen:
+                    seen.add(a)
+                    out.setdefault(a, []).append({"uuid": d["uuid"], "title": f["title"] or d["name"], "running": run})
+        return out
+
+    def sriov_status(self):
+        st = sriov.status()
+        users = self._pci_users()
+        for v in st["vfs"]:
+            v["users"] = users.get(v["addr"], [])
+        if st.get("pf"):
+            st["name"] = next((x["name"] for x in devices.pci_devices() if x["addr"] == st["pf"]), st["pf"])
+            st["pf_users"] = [u["title"] for u in users.get(st["pf"], [])]
+        st["saved"] = int((self.cfg.get("sriov") or {}).get("vfs") or 0)
+        st["error"] = self.sriov_error
+        return st
+
+    def set_sriov(self, n):
+        """Change the number of VFs. Any change recreates all of them, so no running VM may use one."""
+        n = int(n)
+        with self.sriov_lock:
+            st = self.sriov_status()
+            if st.get("pf_users"):
+                raise ValueError("核显本身已经直通给「%s」，先从那台虚拟机移除" % "、".join(st["pf_users"]))
+            if n != st["num"]:
+                live = sorted({u["title"] for v in st["vfs"] for u in v["users"] if u["running"]})
+                if live:
+                    raise ValueError("「%s」正在使用虚拟核显，请先关机再改数量" % "、".join(live))
+                lost = sorted({u["title"] for v in st["vfs"][n:] for u in v["users"]})
+                if lost:
+                    raise ValueError("减少后「%s」绑定的虚拟核显就没有了，请先解除绑定" % "、".join(lost))
+            addrs = sriov.set_vfs(n)
+            with self.lock:
+                self.cfg["sriov"] = {"vfs": n}
+                self.save()
+            self.sriov_error = ""
+        log.info("sriov vfs=%d %s", n, addrs)
+        return {"ok": True, "num": n, "vfs": addrs}
+
+    def sriov_bind(self, uuid):
+        """Give the first unused VF to a VM (written to its saved configuration)."""
+        virsh.check_uuid(uuid)
+        with self.sriov_lock:
+            st = self.sriov_status()
+            if not st["vfs"]:
+                raise ValueError("还没有开启虚拟核显，请先选择数量并开启")
+            if any(u["uuid"] == uuid for v in st["vfs"] for u in v["users"]):
+                raise ValueError("这台虚拟机已经绑定了虚拟核显")
+            free = next((v["addr"] for v in st["vfs"] if not v["users"]), None)
+            if free is None:
+                raise ValueError("%d 个虚拟核显都已经绑定，请先把数量调大，或从别的虚拟机解除" % len(st["vfs"]))
+            r = self.pci_add(uuid, free)
+        log.info("sriov bind %s %s", uuid, free)
+        return dict(r, addr=free)
+
+    def restore_sriov(self):
+        """VFs disappear when the NAS reboots: create them again, then start autostart VMs that needed them."""
+        n = int((self.cfg.get("sriov") or {}).get("vfs") or 0)
+        if not n:
+            return
+        try:
+            with self.sriov_lock:
+                if sriov.status()["num"] == n:
+                    return
+                addrs = set(sriov.set_vfs(n))
+            log.info("sriov restored %d VFs", n)
+        except Exception as exc:  # noqa
+            self.sriov_error = "%s 绑定了虚拟核显的虚拟机暂时无法开机。" % exc
+            log.error("sriov restore: %s", exc)
+            return
+        try:
+            with open("/proc/uptime") as fh:
+                if float(fh.read().split()[0]) > 900:
+                    return
+        except OSError:
+            return
+        for d in virsh.list_domains():
+            try:
+                if (d["state"] == "shut off" and virsh.autostart(d["uuid"]) and
+                        addrs & set(xmlopt.facts(virsh.dumpxml(d["uuid"], inactive=True))["hw"]["pci"])):
+                    virsh.power(d["uuid"], "start")
+                    log.info("sriov: started autostart VM %s", d["uuid"])
+            except Exception as exc:  # noqa
+                log.error("sriov autostart %s: %s", d["uuid"], exc)
+
+    def at_start(self):
+        try:
+            self.restore_sriov()
+        except Exception as exc:  # noqa
+            log.exception("sriov restore failed: %s", exc)
+        self.boot_sequence()
 
     def usb(self, uuid, vendor, product, detach=False):
         running = virsh.state(uuid) == "running"
@@ -967,7 +1083,7 @@ def loop(core, interval):
     errors = host.apply_knobs(core.cfg.get("knobs", {}))
     if errors:
         log.warning("knob errors at start: %s", errors)
-    threading.Thread(target=core.boot_sequence, daemon=True).start()
+    threading.Thread(target=core.at_start, daemon=True).start()
     threading.Thread(target=core.monitor.run, daemon=True).start()
     threading.Thread(target=core.watch_events, daemon=True).start()
     last_min = ""
@@ -1053,6 +1169,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(path[1:])
             if path == "/api/console":
                 return self._console(q.get("uuid", [""])[0])
+            if path == "/api/version":
+                return self._send(200, {"version": VERSION})
             if path == "/api/rdp":
                 return self._rdp(q.get("token", [""])[0])
             if path == "/api/state":
@@ -1069,6 +1187,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/devices":
                 return self._send(200, {"usb": devices.usb_devices(), "pci": devices.pci_devices(),
                                         "bridges": devices.bridges()})
+            if path == "/api/sriov":
+                return self._send(200, self.core.sriov_status())
             if path == "/api/snapshots":
                 return self._send(200, self.core.snapshot("list", q.get("uuid", [""])[0], {}))
             if path == "/api/memory":
@@ -1166,6 +1286,10 @@ class Handler(BaseHTTPRequestHandler):
                     r = c.fix(body["uuid"], "pci_remove", {"addr": body["addr"]})
                 else:
                     r = c.pci_add(virsh.check_uuid(body["uuid"]), body["addr"], bool(body.get("force")))
+            elif path == "/api/sriov":
+                r = c.set_sriov(body["vfs"])
+            elif path == "/api/sriov/bind":
+                r = c.sriov_bind(body["uuid"])
             elif path == "/api/usb":
                 r = c.usb(virsh.check_uuid(body["uuid"]), body["vendor"], body["product"], bool(body.get("remove")))
             elif path == "/api/disk/add":
@@ -1199,6 +1323,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/boot":
                 r = c.save_boot(body)
             elif path == "/api/rdp/open":
+                if body.pop("page", None) != VERSION:  # a page left open since before an update still runs its old code
+                    return self._send(409, {"error": "「虚拟机增强」已更新，请刷新这个页面（电脑按 F5）再连接", "stale": True})
                 r = rdp.prepare(body, access_ok(self.headers, self.core.dev)[1])
                 log.info("rdp login page used for %s", body.get("uuid"))
             elif path == "/api/moonlight-web":
@@ -1271,7 +1397,10 @@ class Handler(BaseHTTPRequestHandler):
                  "svg": "image/svg+xml", "json": "application/json", "ico": "image/x-icon",
                  "woff2": "font/woff2", "ogg": "audio/ogg", "mp3": "audio/mpeg"}
         with open(full, "rb") as fh:
-            return self._send(200, fh.read(), ctype.get(full.rsplit(".", 1)[-1], "application/octet-stream"))
+            data = fh.read()
+        if rel == "rdp.html":
+            data = data.replace(b"__VERSION__", VERSION.encode())
+        return self._send(200, data, ctype.get(full.rsplit(".", 1)[-1], "application/octet-stream"))
 
 
 def _tail(path, n):

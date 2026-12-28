@@ -343,7 +343,7 @@ async function subHw(d){
     <div class="row" style="margin-top:10px">新网卡：<select id="nbr">${dev.bridges.map(b=>`<option>${esc(b.name)}</option>`).join("")}</select> VLAN <input type="number" id="nvlan" min="1" max="4094" placeholder="无" style="width:80px"><button class="btn" id="nadd">添加网卡</button></div></div>
   <div class="card"><h2>PCI 直通 <span class="tag">需冷启动</span></h2><div class="dim" style="margin-bottom:8px">灰色是 NAS 自己在用的设备（硬盘控制器、网卡、核显等），不能直通。同一个 IOMMU 组里的设备要一起直通。</div>
     <table class="tbl"><tr><th>地址</th><th>设备</th><th>驱动</th><th>IOMMU 组</th><th>被谁使用</th><th></th></tr>
-    ${dev.pci.filter(p=>!p.protected||usedPci.has(p.addr)).map(p=>`<tr><td class="mono">${p.addr}</td><td>${esc(p.name.replace(/^[^:]*:\s*/,"").slice(0,70))}</td><td>${esc(p.driver||"-")}</td><td>${esc(p.group)}</td>
+    ${dev.pci.filter(p=>!p.protected||usedPci.has(p.addr)).map(p=>`<tr><td class="mono">${p.addr}</td><td>${esc(p.name.replace(/^[^:]*:\s*/,"").slice(0,70))}${p.gpu_vf?' <span class="tag info">虚拟核显</span>':""}</td><td>${esc(p.driver||"-")}</td><td>${esc(p.group)}</td>
       <td>${esc((owner[p.addr]||[]).join("、"))||'<span class="dim">-</span>'}</td>
       <td>${usedPci.has(p.addr)?`<button class="btn danger" data-pcidel="${p.addr}">移除</button>`:`<button class="btn" data-pciadd="${p.addr}">直通给它</button>`}</td></tr>`).join("")}</table>
     <details style="margin-top:8px"><summary class="dim">显示 NAS 自用的 ${dev.pci.filter(p=>p.protected).length} 个设备</summary><div class="dim">${dev.pci.filter(p=>p.protected).map(p=>esc(p.addr+" "+p.driver+" "+p.name.slice(0,60))).join("<br>")}</div></details></div>
@@ -440,6 +440,57 @@ async function subAdv(d){
         toast(`已删除「${t}」`+(r.removed.length?`，删了 ${r.removed.length} 个磁盘文件`:"")+(r.kept.length?`；保留：${r.kept.map(k=>k.path.split("/").pop()+"（"+k.why+"）").join("，")}`:""));
         location.hash="vms";await load()}catch(x){toast(x.message,1);go.disabled=false}};
   };
+}
+
+// ------------------------------------------------------------------ integrated GPU sharing (host page)
+let SRN=0;   // how many VFs the user has picked
+async function sriovCard(box){
+  let r;try{r=await api("api/sriov")}catch(e){box.innerHTML=`<h2>核显共享（SR-IOV）</h2><div class="muted">${esc(e.message)}</div>`;return}
+  if(!box.isConnected)return;
+  const ready=r.state==="ready",has=r.state!=="none";
+  const line=(ok,k,v)=>`<div class="ck ${ok?"ok":"miss"}"><i aria-hidden="true">${ok?"✓":"✕"}</i><span class="muted">${k}</span><span>${v}</span></div>`;
+  const drvOk=ready||r.state==="no_iommu";
+  const checks=line(has,"处理器",esc(S.host.cpu.model))+
+    (has?line(true,"核显",esc((r.name||"").replace(/^[^:]*:\s*/,"").replace(/^Intel Corporation\s*/,"").slice(0,70)))+
+      line(r.total>0,"硬件支持",r.total?`支持，最多 ${r.total} 个虚拟核显`:"不支持 SR-IOV")+
+      (r.total?line(drvOk,"驱动",drvOk?esc(r.driver+" "+r.driver_version):`当前的 ${esc(r.driver||"-")} 驱动不支持拆分`)+
+        (drvOk?line(ready,"IOMMU",ready?"已开启":"未开启"):""):""):line(false,"核显","没有找到 Intel 核显"));
+  const help={none:"需要带 Intel 核显的处理器。如果处理器有核显，请确认 BIOS 里没有关掉它。",
+    no_sriov:"这个核显不支持拆分。多数第 12 代及以后的 Intel 核显支持；如果你的型号应该支持，请检查 BIOS 里的 SR-IOV 或 VT-d 选项。",
+    no_driver:"硬件支持，只差驱动：先安装第三方驱动 <b>i915-sriov-dkms</b>（在飞牛「应用中心」搜索，没有就看 GitHub 的 strongtz/i915-sriov-dkms），重启 NAS，再回到这里。",
+    no_iommu:"请在 BIOS 里打开 VT-d，并在飞牛「虚拟机」设置里开启硬件直通（IOMMU），然后重启 NAS。"}[r.state];
+  const vms=S.domains.filter(d=>!d.error),bound={};
+  r.vfs.forEach(v=>v.users.forEach(u=>{bound[u.uuid]=v.addr}));
+  const used=r.vfs.filter(v=>v.users.length).length;
+  if(!SRN||SRN>r.total)SRN=r.num||Math.min(2,r.total);
+  const picks=Array.from({length:r.total},(_,i)=>`<label class="chip"><input type="radio" name="srn" value="${i+1}" ${SRN===i+1?"checked":""}>${i+1}</label>`).join("");
+  box.innerHTML=`<h2>核显共享（SR-IOV） ${r.num?`<span class="tag run">已开启 ${r.num} 个</span>`:ready?'<span class="tag info">可以开启</span>':'<span class="tag">不可用</span>'}</h2>
+    <div class="dim">把 NAS 的 Intel 核显分成几份给虚拟机用。NAS 自己的影视转码和相册照常使用核显。</div>
+    ${r.error?`<div class="notice warn" style="margin:10px 0 0">${esc(r.error)}</div>`:""}
+    <div class="step"><b class="no">1</b><div><h3>检测这台 NAS</h3><div class="cks">${checks}</div>${help?`<div class="notice warn" style="margin:10px 0 0">${help}</div>`:""}</div></div>
+    ${ready?`<div class="step"><b class="no">2</b><div><h3>开启几个</h3><div class="row" role="radiogroup" aria-label="虚拟核显数量">${picks}</div>
+      <div class="row" style="margin-top:10px"><button class="btn pri" id="sr_on"></button>${r.num?'<button class="btn danger" id="sr_off">全部关闭</button>':""}</div>
+      <div class="dim" style="margin-top:6px">每台虚拟机用一个。它们共享同一块核显的性能，够用就好，不必开满。</div></div></div>
+    <div class="step"><b class="no">3</b><div><h3>绑定给虚拟机${r.num?` <span class="dim">已用 ${used} / ${r.num}</span>`:""}</h3>
+      ${r.num?vms.map(d=>`<div class="srvm"><div><b>${esc(title(d))}</b> ${stTag(d)}<div class="dim">${bound[d.uuid]?`已绑定 <span class="mono">${esc(bound[d.uuid])}</span>${d.pending_restart?"，完全关机再开机后生效":""}`:"未绑定"}</div></div>
+        ${bound[d.uuid]?`<button class="btn danger" data-srdel="${d.uuid}" data-addr="${esc(bound[d.uuid])}">解除</button>`:`<button class="btn pri" data-srbind="${d.uuid}" ${used>=r.num?"disabled":""}>一键绑定</button>`}</div>`).join("")||'<div class="empty">还没有虚拟机。</div>':'<div class="dim">开启后就能在这里绑定。</div>'}</div></div>
+    <details class="opt"><summary>使用前请看</summary><div class="muted" style="font-size:13px"><ul class="tips"><li>这是社区维护的实验性驱动，少数机型可能不稳定。第一次开启前，请先保存好虚拟机里的工作。</li>
+      <li>绑定后，虚拟机要<b>完全关机再开机</b>。Windows 里装 Intel 官方核显驱动；Linux 里要装同一个 i915-sriov-dkms 驱动。</li>
+      <li>虚拟核显没有 HDMI / DP 输出，请用远程桌面或串流看画面。</li><li>改数量时会重新创建全部虚拟核显，所以要先关掉正在使用它们的虚拟机。</li>
+      <li>NAS 重启后，本应用会自动恢复同样的数量。</li></ul></div></details>`:""}`;
+  if(!ready)return;
+  const on=$("#sr_on"),label=()=>{on.textContent=r.num===SRN?`已开启 ${r.num} 个`:r.num?`改为 ${SRN} 个`:`一键开启 ${SRN} 个`;on.disabled=r.num===SRN};label();
+  box.querySelectorAll('[name="srn"]').forEach(x=>x.onchange=()=>{SRN=+x.value;label()});
+  const act=async(btn,busy,fn,ok)=>{const t=btn.textContent;btn.disabled=true;btn.textContent=busy;
+    try{const x=await fn();toast(typeof ok==="function"?ok(x):ok);devCache=null;S=await api("api/state");renderHeader();await sriovCard(box)}catch(e){toast(e.message,1);btn.disabled=false;btn.textContent=t}};
+  on.onclick=()=>{if(confirm(r.num?`把虚拟核显从 ${r.num} 个改为 ${SRN} 个？`:`开启 ${SRN} 个虚拟核显？\n\n这个驱动是实验性的，少数机型可能让核显卡住，需要重启 NAS 才能恢复。请先保存好虚拟机里的工作。`))
+    act(on,"正在设置…",()=>api("api/sriov",{vfs:SRN}),`已开启 ${SRN} 个虚拟核显`)};
+  const off=$("#sr_off");if(off)off.onclick=()=>{if(confirm("关闭全部虚拟核显？"))act(off,"正在关闭…",()=>api("api/sriov",{vfs:0}),"已全部关闭")};
+  box.querySelectorAll("[data-srbind]").forEach(b=>b.onclick=()=>{const d=dom(b.dataset.srbind);
+    if(confirm(`给「${title(d)}」绑定一个虚拟核显？会先自动备份配置。${d.state==="shut off"?"下次开机生效。":"它正在运行，要完全关机再开机后才生效。"}`))
+      act(b,"正在绑定…",()=>api("api/sriov/bind",{uuid:d.uuid}),x=>`已绑定 ${x.addr}`)});
+  box.querySelectorAll("[data-srdel]").forEach(b=>b.onclick=()=>{const d=dom(b.dataset.srdel);
+    if(confirm(`解除「${title(d)}」的虚拟核显？`))act(b,"正在解除…",()=>api("api/pci",{uuid:d.uuid,addr:b.dataset.addr,remove:true}),"已解除，完全关机后生效")});
 }
 
 // ------------------------------------------------------------------ schedule page
